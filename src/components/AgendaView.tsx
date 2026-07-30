@@ -1,0 +1,1557 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Card, Button, Table, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal } from 'antd';
+import type { UploadProps } from 'antd';
+import {
+  PlusOutlined,
+  AppstoreOutlined,
+  UnorderedListOutlined,
+  CalendarOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  CloseCircleOutlined,
+  ExclamationCircleOutlined,
+  SendOutlined,
+  EditOutlined,
+  ArrowLeftOutlined,
+  DeleteOutlined,
+  UsergroupAddOutlined,
+  CloudUploadOutlined,
+  PrinterOutlined,
+  FilePdfOutlined,
+  Html5Outlined,
+  YoutubeOutlined,
+  DownloadOutlined,
+  DownOutlined,
+  InboxOutlined,
+  CloseOutlined,
+  UserOutlined,
+  PaperClipOutlined,
+  MessageOutlined,
+  ProfileOutlined
+} from '@ant-design/icons';
+import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import { AgendaItem, WorkflowStage } from '../data/mockData';
+import { agendaApi, translateApi, filesApi, uploadToS3, downloadAuthedFile } from '../lib/services';
+import { ApiError, API_BASE, tokenStore } from '../lib/api';
+import { MediaManager } from './MediaManager';
+import { ScheduleManager } from './ScheduleManager';
+import { buildAgendaDocument, printAgendaDocument, parseTemplateSections } from '../lib/agendaDocument';
+
+export const AgendaView: React.FC = () => {
+  const {
+    agendaItems,
+    departments,
+    templates,
+    workflows,
+    selectedAgendaIdForReview,
+    setSelectedAgendaIdForReview,
+    loadAgendaDetail,
+    refreshData,
+  } = useApp();
+  const { user } = useAuth();
+  const isAdmin = user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin' || user?.role === 'Department Admin';
+  const isCityClerk = user?.role === 'City Clerk';
+  const isCreator = user?.role === 'Creator';
+  const isViewer = user?.role === 'Viewer';
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const { message } = App.useApp();
+
+  // Whether this user may start a new agenda — driven by workflow configuration,
+  // not by role alone. At least one visible workflow must be initiable by them:
+  //  - the workflow's department scope must include their department (or be org-wide);
+  //  - the first stage's assigned roles say who may initiate (e.g. Creator);
+  //    a Department Admin of an in-scope department always qualifies;
+  //  - a workflow with no roles specified is open to anyone in scope.
+  // Org admins and the City Clerk are exempt from the check.
+  const canCreateAgenda = useMemo(() => {
+    if (user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin') return true;
+    if (user?.role === 'City Clerk') return true; // clerks file agenda requests
+    const userDept = String(user?.department_id ?? '');
+    return workflows.some(w => {
+      const scope = w.departmentIds?.length
+        ? w.departmentIds
+        : w.departmentId ? [w.departmentId] : [];
+      if (scope.length && !scope.includes(userDept)) return false;
+      if (user?.role === 'Department Admin') return true; // admin of an in-scope department
+      const roles = w.stages[0]?.assignedRoles || [];
+      if (!roles.length) return true; // unrestricted workflow — anyone in scope
+      return roles.includes(user?.role || '');
+    });
+  }, [workflows, user]);
+
+  const [viewMode, setViewMode] = useState<'board' | 'list' | 'calendar' | 'create'>('board');
+  // Month shown in the calendar view.
+  const [agendaCalMonth, setAgendaCalMonth] = useState<{ y: number; m: number }>(() => {
+    const d = new Date();
+    return { y: d.getFullYear(), m: d.getMonth() };
+  });
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const [newCommentsText, setNewCommentsText] = useState('');
+  const [recordingUrl, setRecordingUrl] = useState('');
+  const [sendBackTarget, setSendBackTarget] = useState<string>('');
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [editContentOpen, setEditContentOpen] = useState(false);
+  const [editSections, setEditSections] = useState<{ title: string; body: string }[]>([]);
+  const [editSectioned, setEditSectioned] = useState(true);
+  const [reviewerIds, setReviewerIds] = useState<string[]>([]);
+  const [submitWorkflowId, setSubmitWorkflowId] = useState<string | undefined>();
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [contentLang, setContentLang] = useState<'Original' | 'EN' | 'ES' | 'FR' | 'ZH'>('Original');
+  const [translatedContent, setTranslatedContent] = useState<Record<string, string>>({});
+  const [translatingContent, setTranslatingContent] = useState(false);
+
+  // Files uploaded to S3 in the create form, attached to the agenda right after
+  // it is created (attachments need the new agenda's id, which doesn't exist yet).
+  type PendingFile = { name: string; file_key: string; content_type?: string; size_bytes?: number; kind: string };
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const [uploadingCreate, setUploadingCreate] = useState(false);
+
+  const [createForm] = Form.useForm();
+
+  // Load full detail (content/comments/history) when an item is opened.
+  useEffect(() => {
+    if (!selectedAgendaIdForReview) return;
+    setDetailLoading(true);
+    setNewCommentsText('');
+    setReviewerIds([]);
+    loadAgendaDetail(selectedAgendaIdForReview).finally(() => setDetailLoading(false));
+  }, [selectedAgendaIdForReview, loadAgendaDetail]);
+
+  const currentReviewItem = agendaItems.find(i => i.id === selectedAgendaIdForReview);
+  const selectedTemplate = templates.find(t => t.id === selectedTemplateId);
+  // Sections of a section-built template (so the creator can see/fill them all).
+  const templateSections = useMemo(
+    () => parseTemplateSections(selectedTemplate?.html_layout),
+    [selectedTemplate]
+  );
+  const editableSections = useMemo(
+    () => (templateSections || []).filter(s => s.kind !== 'header'),
+    [templateSections]
+  );
+  const sectionToText = (html: string): string =>
+    (html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li)>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/[ \t]+\n/g, '\n').trim();
+
+  // On reject, the reviewer can choose the stage the agenda goes back to.
+  // value '' = back to the creator/draft (no stage change); otherwise a stage id.
+  // Prefill the recording link from the loaded agenda.
+  useEffect(() => { setRecordingUrl(currentReviewItem?.recordingUrl || ''); }, [currentReviewItem?.id, currentReviewItem?.recordingUrl]);
+
+  const rejectTargets = useMemo(() => {
+    const wf = workflows.find(w => String(w.id) === String(currentReviewItem?.workflowId));
+    const opts: { value: string; label: string }[] = [{ value: '', label: 'Creator — back to Draft' }];
+    (wf?.stages || []).forEach(s => {
+      if (s.name && s.name !== currentReviewItem?.currentStage) opts.push({ value: String(s.id), label: s.name });
+    });
+    return opts;
+  }, [workflows, currentReviewItem]);
+
+  // Whether the agenda is currently sitting at the LAST stage before publish. The
+  // recorded-meeting (YouTube) link is offered here so it can be pasted during the
+  // final review — not only on the "Ready to Publish" screen.
+  const isAtPrePublishStage = useMemo(() => {
+    const wf = workflows.find(w => String(w.id) === String(currentReviewItem?.workflowId));
+    if (!wf || !currentReviewItem?.currentStage) return false;
+    // wf.stages is already ordered by the adapter.
+    if (wf.stages.length < 2) return false;
+    // The final stage is the publish/terminal stage; the one before it is pre-publish.
+    const prePublish = wf.stages[wf.stages.length - 2];
+    return prePublish?.name === currentReviewItem.currentStage;
+  }, [workflows, currentReviewItem]);
+
+  // The stage immediately before the current one — the natural "send back to" default.
+  const previousStage = useMemo(() => {
+    const wf = workflows.find(w => String(w.id) === String(currentReviewItem?.workflowId));
+    if (!wf || !currentReviewItem?.currentStage) return null;
+    const idx = wf.stages.findIndex(s => s.name === currentReviewItem.currentStage);
+    return idx > 0 ? wf.stages[idx - 1] : null;
+  }, [workflows, currentReviewItem]);
+
+  const itemTemplate = useMemo(() => {
+    if (!currentReviewItem) return null;
+    return templates.find(t => t.name === currentReviewItem.templateName || t.id === currentReviewItem.templateId);
+  }, [currentReviewItem, templates]);
+
+  // Full readable document (logo header + template layout or default + content +
+  // attachments) — the whole agenda A–Z, not just the content block.
+  const renderedContent = useMemo(() => {
+    if (!currentReviewItem) return '';
+    try {
+      return buildAgendaDocument(currentReviewItem, itemTemplate?.html_layout);
+    } catch (e) {
+      console.error('Failed building agenda document', e);
+      return currentReviewItem.content;
+    }
+  }, [currentReviewItem, itemTemplate]);
+
+  // Reset the language toggle whenever a different item is opened.
+  useEffect(() => {
+    setContentLang('Original');
+    setTranslatedContent({});
+  }, [currentReviewItem?.id]);
+
+  // Translate the rendered content on demand (cached per language, non-destructive).
+  useEffect(() => {
+    if (contentLang === 'Original' || !renderedContent) return;
+    if (translatedContent[contentLang] !== undefined) return;
+    let active = true;
+    (async () => {
+      setTranslatingContent(true);
+      try {
+        const { translated } = await translateApi.translate(renderedContent, contentLang);
+        if (active) setTranslatedContent(prev => ({ ...prev, [contentLang]: translated }));
+      } catch (err) {
+        if (active) {
+          message.error(err instanceof ApiError ? err.message : 'Translation failed');
+          setContentLang('Original');
+        }
+      } finally {
+        if (active) setTranslatingContent(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [contentLang, renderedContent, translatedContent, message]);
+
+  const displayContent = contentLang === 'Original'
+    ? renderedContent
+    : (translatedContent[contentLang] ?? renderedContent);
+
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  // Whether the agenda has at least one PDF attachment that can be appended.
+  const hasPdfAttachment = useMemo(
+    () => (currentReviewItem?.attachments || []).some(
+      a => a.kind === 'PDF' || a.type === 'PDF' || /\.pdf$/i.test(a.name || '')
+    ),
+    [currentReviewItem]
+  );
+
+  // Preview mode: the editable HTML document, or the server-merged continuous PDF
+  // (agenda pages + attachment PDF pages concatenated into one document).
+  const [previewMode, setPreviewMode] = useState<'document' | 'merged'>('document');
+  const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
+  const [loadingMerged, setLoadingMerged] = useState(false);
+
+  // Reset to the document view whenever a different agenda is opened.
+  useEffect(() => { setPreviewMode('document'); }, [currentReviewItem?.id]);
+
+  // Fetch (and object-URL) the merged PDF when the merged view is selected.
+  useEffect(() => {
+    if (previewMode !== 'merged' || !currentReviewItem) return;
+    let active = true;
+    let url: string | null = null;
+    setLoadingMerged(true);
+    setMergedPdfUrl(null);
+    (async () => {
+      try {
+        const blob = await agendaApi.pdfBlob(Number(currentReviewItem.id), true);
+        if (!active) return;
+        url = URL.createObjectURL(blob);
+        setMergedPdfUrl(url);
+      } catch (err) {
+        if (active) {
+          message.error(err instanceof ApiError ? err.message : 'Could not build the merged PDF');
+          setPreviewMode('document');
+        }
+      } finally {
+        if (active) setLoadingMerged(false);
+      }
+    })();
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+  }, [previewMode, currentReviewItem, message]);
+
+  // Download the server-rendered PDF (optionally with attachment pages appended
+  // continuously after the agenda body), saving it as a file.
+  const downloadServerPdf = async (withAttachments: boolean) => {
+    if (!currentReviewItem) return;
+    setDownloadingPdf(true);
+    try {
+      const blob = await agendaApi.pdfBlob(Number(currentReviewItem.id), withAttachments);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${(currentReviewItem.title || 'agenda').replace(/[^\w.-]+/g, '_')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : 'Failed to generate PDF');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  // ADA: the exact-layout accessible HTML of the item's uploaded PDF
+  // attachment(s), rendered server-side from the S3 file — each page reproduced
+  // at its original coordinates as real, selectable text.
+  const downloadHtml = async () => {
+    const id = currentReviewItem?.id;
+    if (!id) { message.info('Open an agenda item first'); return; }
+    const filename = `${(currentReviewItem?.title || 'agenda').replace(/[^\w.-]+/g, '_')}_exact_layout.html`;
+    try {
+      await downloadAuthedFile(agendaApi.exactHtmlPath(Number(id), true), filename);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : 'Could not download the accessible HTML');
+    }
+  };
+  // Open the exact-layout accessible HTML in a new tab. The tab is opened
+  // synchronously on click (before any await) so the browser keeps the click's
+  // user-activation and doesn't block it as a pop-up. Scanned-page OCR runs in
+  // the background: the first response may be "pending", so we poll and swap in
+  // the fully-selectable version once the X-OCR-Pending header flips to false.
+  const previewAccessibleHtml = async () => {
+    const id = currentReviewItem?.id;
+    if (!id) { message.info('Open an agenda item first'); return; }
+    const win = window.open('', '_blank');
+    if (!win) { message.warning('Please allow pop-ups to preview the accessible document.'); return; }
+    win.document.write('<p style="font:14px sans-serif;padding:16px;color:#555">Loading accessible preview…</p>');
+
+    const path = agendaApi.exactHtmlPath(Number(id));
+    const loadFull = async (): Promise<{ pending: boolean; url: string }> => {
+      const res = await fetch(`${API_BASE}${path}`, {
+        headers: tokenStore.access ? { Authorization: `Bearer ${tokenStore.access}` } : {},
+      });
+      if (!res.ok) {
+        let detail = 'Could not open the accessible view';
+        try { detail = (await res.json()).detail || detail; } catch { /* ignore */ }
+        throw new ApiError(res.status, detail);
+      }
+      const pending = res.headers.get('X-OCR-Pending') === 'true';
+      return { pending, url: URL.createObjectURL(await res.blob()) };
+    };
+
+    try {
+      const first = await loadFull();
+      if (win.closed) { URL.revokeObjectURL(first.url); return; }
+      win.location.href = first.url;                 // show it (partial while OCR runs)
+      if (!first.pending) return;
+      // Poll the CHEAP status endpoint (no re-render); swap in the fully
+      // selectable version once scanned-page OCR has finished.
+      while (!win.closed) {
+        await new Promise((r) => setTimeout(r, 15000));
+        if (win.closed) return;
+        let done = false;
+        try { done = !(await agendaApi.exactHtmlStatus(Number(id))).pending; } catch { continue; }
+        if (!done) continue;
+        const full = await loadFull();
+        if (win.closed) { URL.revokeObjectURL(full.url); return; }
+        win.location.href = full.url;                // ready — selectable everywhere
+        return;
+      }
+    } catch (err) {
+      if (!win.closed) win.close();
+      message.error(err instanceof ApiError ? err.message : 'Could not open the accessible view');
+    }
+  };
+  const openHtml = async () => {
+    if (!currentReviewItem) return;
+    // Open the agenda as a real, shareable link: render the PDF, store it in S3,
+    // and open the presigned URL (a proper hyperlink, not a transient blob).
+    const hide = message.loading('Preparing document link…', 0);
+    try {
+      const { url } = await agendaApi.pdfLink(Number(currentReviewItem.id), false);
+      hide();
+      const w = window.open(url, '_blank', 'noopener');
+      if (!w) { message.warning('Please allow pop-ups to open the document.'); }
+    } catch (err) {
+      hide();
+      message.error(err instanceof ApiError ? err.message : 'Could not generate the document link');
+    }
+  };
+
+  // All members across departments, used for tagging reviewers.
+  const memberOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    departments.forEach(d =>
+      d.members.forEach(m => {
+        if (!seen.has(m.id)) {
+          seen.add(m.id);
+          out.push({ value: m.id, label: `${m.name} · ${m.role} (${d.code})` });
+        }
+      })
+    );
+    return out;
+  }, [departments]);
+
+  // Members eligible to review a given stage — mirrors the backend's per-stage
+  // authorization: assigned roles OR assigned departments/members. Returns null
+  // for an unrestricted stage (no assignments), where anyone may be tagged.
+  const stageReviewerOptions = useCallback((stage: WorkflowStage | undefined) => {
+    if (!stage) return null;
+    const roles = stage.assignedRoles || [];
+    const stageDepts = stage.assignedDepartments || [];
+    if (!roles.length && !stageDepts.length) return null; // unrestricted stage
+
+    const seen = new Set<string>();
+    const out: { value: string; label: string }[] = [];
+    const add = (id: string, label: string) => {
+      if (!seen.has(id)) { seen.add(id); out.push({ value: id, label }); }
+    };
+
+    // Role-based eligibility (any member holding an assigned role).
+    if (roles.length) {
+      departments.forEach(d =>
+        d.members.forEach(m => {
+          if (roles.includes(m.role)) add(m.id, `${m.name} · ${m.role} (${d.code})`);
+        })
+      );
+    }
+
+    // Department / member-based eligibility.
+    stageDepts.forEach(sd => {
+      const dept = departments.find(d => String(d.id) === String(sd.departmentId));
+      if (sd.memberIds.length) {
+        // Specific members of the department.
+        sd.memberIds.forEach(mid => {
+          const m = dept?.members.find(mm => String(mm.id) === String(mid))
+            || departments.flatMap(dd => dd.members).find(mm => String(mm.id) === String(mid));
+          if (m) add(m.id, `${m.name} · ${m.role}${dept ? ` (${dept.code})` : ''}`);
+          else {
+            // Fall back to the names resolved by the API on the stage itself.
+            const resolved = sd.members?.find(x => String(x.id) === String(mid));
+            if (resolved) add(String(resolved.id), resolved.name);
+          }
+        });
+      } else if (dept) {
+        // Whole department is authorized.
+        dept.members.forEach(m => add(m.id, `${m.name} · ${m.role} (${dept.code})`));
+      }
+    });
+    return out;
+  }, [departments]);
+
+  // The stage a submission will enter: a rejected item resumes at the stage it
+  // was sent back to; otherwise the first stage that requires approval.
+  const submitTargetStage = useMemo(() => {
+    if (!submitWorkflowId) return undefined;
+    const wf = workflows.find(w => String(w.id) === String(submitWorkflowId));
+    if (!wf) return undefined;
+    const resume = currentReviewItem?.status === 'Rejected' && currentReviewItem.currentStage
+      ? wf.stages.find(s => s.name === currentReviewItem.currentStage)
+      : undefined;
+    return resume || wf.stages.find(s => s.approvalRule !== 'No approval required');
+  }, [submitWorkflowId, workflows, currentReviewItem]);
+
+  // Reviewer choices for the submit card (null -> unrestricted, show everyone).
+  const submitReviewerOptions = useMemo(
+    () => stageReviewerOptions(submitTargetStage),
+    [stageReviewerOptions, submitTargetStage]
+  );
+
+  // Reviewer choices for the under-review decision panel (current stage).
+  const reviewPanelReviewerOptions = useMemo(() => {
+    if (!currentReviewItem?.workflowId) return null;
+    const wf = workflows.find(w => String(w.id) === String(currentReviewItem.workflowId));
+    const stage = wf?.stages.find(s => s.name === currentReviewItem.currentStage);
+    return stageReviewerOptions(stage);
+  }, [stageReviewerOptions, workflows, currentReviewItem]);
+
+  const workflowOptions = useMemo(() => {
+    // Only workflows whose department scope covers the agenda's department
+    // (empty scope = org-wide). No fallback to other departments' workflows.
+    // The Super Admin (system administrator) bypasses scope and may submit
+    // an agenda into ANY workflow — mirrored by the backend.
+    const isSuper = user?.is_superuser || user?.role === 'Super Admin';
+    const list = currentReviewItem && !isSuper
+      ? workflows.filter(w => {
+          const scope = w.departmentIds?.length
+            ? w.departmentIds
+            : w.departmentId ? [w.departmentId] : [];
+          return !scope.length || scope.includes(currentReviewItem.departmentId);
+        })
+      : workflows;
+    return list.map(w => ({ value: w.id, label: w.name }));
+  }, [workflows, currentReviewItem, user]);
+
+  const isUserAssignedToCurrentStage = useMemo(() => {
+    if (!currentReviewItem) return false;
+    // Mirror the backend's per-stage authorization EXACTLY (record_decision):
+    // whoever sees the decision panel must also pass the server check, so an
+    // unauthorized user never gets a button that ends in a 403.
+    if (user?.is_superuser || user?.role === 'Super Admin') return true;
+
+    // Check if explicitly tagged as reviewer and decision is pending
+    const isPendingTaggedReviewer = currentReviewItem.reviews?.some(
+      r => String(r.user?.id) === String(user?.id) && r.decision === 'Pending'
+    );
+    if (isPendingTaggedReviewer) {
+      return true;
+    }
+
+    // No workflow stage at all -> the backend treats the item as unrestricted.
+    if (!currentReviewItem.workflowId || !currentReviewItem.currentStage) return true;
+    const workflow = workflows.find(w => String(w.id) === String(currentReviewItem.workflowId));
+    const stage = workflow?.stages.find(s => s.name === currentReviewItem.currentStage);
+    // Stage exists but isn't visible/resolvable for this user -> not authorized.
+    if (!stage) {
+      return false;
+    }
+
+    // Per-stage authorization mirrors the backend: the user qualifies if their
+    // ROLE or their DEPARTMENT/membership is assigned to THIS stage.
+    const depts = stage.assignedDepartments || [];
+    const explicitUsers = stage.assignedUserIds || [];
+
+    // Role-based.
+    if (stage.assignedRoles.includes(user?.role || '')) return true;
+
+    // Department / member-based.
+    for (const d of depts) {
+      const memberIds = d.memberIds || [];
+      if (memberIds.length) {
+        if (memberIds.includes(String(user?.id))) return true;
+      } else if (d.departmentId && String(user?.department_id) === String(d.departmentId)) {
+        return true;
+      }
+    }
+
+    // Explicitly resolved members on the stage.
+    if (explicitUsers.includes(String(user?.id))) return true;
+
+    // Unrestricted stage (nothing assigned) stays permissive for back-compat.
+    if (!stage.assignedRoles.length && !depts.length && !explicitUsers.length) return true;
+
+    return false;
+  }, [currentReviewItem, workflows, user]);
+
+  // Human-readable "who can act here" summary for the current stage — shown to
+  // users who are NOT eligible, instead of a decision panel that would 403.
+  const currentStageEligibility = useMemo(() => {
+    if (!currentReviewItem?.workflowId || !currentReviewItem.currentStage) return null;
+    const workflow = workflows.find(w => String(w.id) === String(currentReviewItem.workflowId));
+    const stage = workflow?.stages.find(s => s.name === currentReviewItem.currentStage);
+    if (!stage) return null;
+    const parts: string[] = [];
+    if (stage.assignedRoles.length) parts.push(stage.assignedRoles.join(', '));
+    (stage.assignedDepartments || []).forEach(d => {
+      const deptName = d.departmentName
+        || departments.find(dd => String(dd.id) === String(d.departmentId))?.name
+        || `Department #${d.departmentId}`;
+      if (d.memberIds?.length) {
+        const names = (d.members || []).filter(m => d.memberIds.includes(String(m.id))).map(m => m.name);
+        parts.push(names.length ? `${deptName} (${names.join(', ')})` : `${deptName} (specific members)`);
+      } else {
+        parts.push(`${deptName} (any member)`);
+      }
+    });
+    return { stageName: stage.name, who: parts };
+  }, [currentReviewItem, workflows, departments]);
+
+  // ---- Create: file attachments ----
+  const fileKind = (file: File): string => {
+    const t = (file.type || '').toLowerCase();
+    if (t === 'application/pdf' || /\.pdf$/i.test(file.name)) return 'PDF';
+    if (t.startsWith('video/')) return 'Video';
+    if (t.startsWith('audio/')) return 'Audio';
+    if (t.startsWith('image/')) return 'Image';
+    if (/word|excel|spreadsheet|presentation|document|csv|text/.test(t)) return 'Document';
+    return 'Other';
+  };
+
+  // Upload a picked file straight to S3 and remember its key; it is linked to the
+  // agenda once the draft is saved.
+  const uploadPendingFile: UploadProps['customRequest'] = async ({ file, onSuccess, onError }) => {
+    const f = file as File;
+    setUploadingCreate(true);
+    try {
+      const presign = await filesApi.presignUpload(f.name, f.type || 'application/octet-stream', 'agenda');
+      await uploadToS3(presign.upload_url, f);
+      setPendingFiles(prev => [...prev, {
+        name: f.name,
+        file_key: presign.key,
+        content_type: f.type || undefined,
+        size_bytes: f.size,
+        kind: fileKind(f),
+      }]);
+      onSuccess?.({});
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : 'Upload failed';
+      message.error(msg);
+      onError?.(new Error(msg));
+    } finally {
+      setUploadingCreate(false);
+    }
+  };
+
+  // ---- Create ----
+  const handleCreateAgenda = async (values: Record<string, string | { format: (f: string) => string }>) => {
+    setCreating(true);
+    try {
+      const tpl = templates.find(t => t.id === values.templateId);
+      const tplSections = parseTemplateSections(tpl?.html_layout)?.filter(s => s.kind !== 'header') || [];
+      let content = '';
+      if (tplSections.length > 0) {
+        let letter = 0;
+        content = tplSections.map(s => {
+          const prefix = s.numbered ? `${String.fromCharCode(65 + letter++)}. ` : '';
+          const val = (values[`section_${s.id}`] as string) || '';
+          const bodyHtml = val.trim() ? val.replace(/\n/g, '<br/>') : '';
+          return `<h3>${prefix}${s.title || 'Section'}</h3>${bodyHtml ? `<div>${bodyHtml}</div>` : ''}`;
+        }).join('');
+      } else if (tpl) {
+        tpl.fields.forEach(field => {
+          content += `<h3>${field}</h3><p>${(values[`field_${field}`] as string) || 'N/A'}</p>`;
+        });
+      } else {
+        content = `<p>${(values.generalContent as string) || ''}</p>`;
+      }
+      const due = values.dueDate as { format: (f: string) => string } | undefined;
+      // Department is auto-assigned (the creator's department, else the first
+      // available) — it's no longer a form field but the backend still requires it.
+      const defaultDeptId = user?.department_id ?? (departments[0] ? Number(departments[0].id) : undefined);
+      if (!defaultDeptId) {
+        message.error('No department is available to assign this agenda to.');
+        setCreating(false);
+        return;
+      }
+      const created = await agendaApi.create({
+        title: values.title as string,
+        department_id: defaultDeptId,
+        template_id: values.templateId ? Number(values.templateId) : undefined,
+        content,
+        due_date: due ? due.format('YYYY-MM-DD') : undefined,
+      });
+      // Link any files uploaded in the form to the freshly created agenda.
+      for (const pf of pendingFiles) {
+        try {
+          await agendaApi.addAttachment(Number(created.id), pf);
+        } catch {
+          message.warning(`Agenda created, but attaching "${pf.name}" failed.`);
+        }
+      }
+      message.success(pendingFiles.length ? 'Agenda item created with attachments' : 'Agenda item created');
+      createForm.resetFields();
+      setSelectedTemplateId('');
+      setPendingFiles([]);
+      await refreshData();
+      setViewMode('board');
+      // Open the new item so the user can submit it for review.
+      setSelectedAgendaIdForReview(String(created.id));
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : 'Failed to create agenda item');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  // ---- Workflow actions ----
+  const runAction = async (fn: () => Promise<unknown>, ok: string) => {
+    if (!selectedAgendaIdForReview) return;
+    setActionLoading(true);
+    try {
+      await fn();
+      message.success(ok);
+      setNewCommentsText('');
+      await refreshData();
+      await loadAgendaDetail(selectedAgendaIdForReview);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : 'Action failed');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const id = () => Number(selectedAgendaIdForReview);
+
+  const handleSubmit = () => {
+    if (!submitWorkflowId) {
+      message.warning('Select a workflow to submit into.');
+      return;
+    }
+    return runAction(
+      () => agendaApi.submit(id(), {
+        workflow_id: Number(submitWorkflowId),
+        reviewer_ids: reviewerIds.map(Number),
+        comment: newCommentsText || undefined,
+      }),
+      'Submitted for review'
+    );
+  };
+  const handleApprove = () => runAction(() => agendaApi.approve(id(), newCommentsText || undefined), 'Approved');
+  // Open the "where does it go back?" popup, defaulting to the previous stage.
+  const openRejectModal = () => {
+    setSendBackTarget(previousStage ? String(previousStage.id) : '');
+    setRejectModalOpen(true);
+  };
+  const handleReject = async () => {
+    const targetLabel = rejectTargets.find(t => t.value === sendBackTarget)?.label;
+    // Record the destination in the rejection note; route via the stage id.
+    const note = targetLabel
+      ? `↩ Send back to: ${targetLabel}${newCommentsText ? ` — ${newCommentsText}` : ''}`
+      : (newCommentsText || undefined);
+    const stageId = sendBackTarget ? Number(sendBackTarget) : undefined;
+    await runAction(
+      () => agendaApi.reject(id(), note, stageId),
+      targetLabel && sendBackTarget ? `Rejected — sent back to ${targetLabel}` : 'Rejected',
+    );
+    setRejectModalOpen(false);
+  };
+  const handleRequestChanges = () => runAction(() => agendaApi.requestChanges(id(), newCommentsText || undefined), 'Changes requested');
+  const handlePublish = () => runAction(async () => {
+    // Attach the public recording link (if provided) before publishing.
+    if (recordingUrl.trim() !== (currentReviewItem?.recordingUrl || '')) {
+      await agendaApi.update(id(), { recording_url: recordingUrl.trim() || null });
+    }
+    return agendaApi.publish(id());
+  }, 'Published');
+  const handleSaveRecording = () =>
+    runAction(
+      () => agendaApi.update(id(), { recording_url: recordingUrl.trim() || null }),
+      'Recorded meeting link saved',
+    );
+  // Drafter fixes a rejected/draft agenda by editing its content before re-submitting.
+  // The saved content is section-built HTML (<h3>Title</h3><div>body</div>…). We
+  // parse it back into plain-text sections so it edits the same way as the create
+  // form — one text box per section, no raw HTML.
+  const openEditContent = () => {
+    const raw = currentReviewItem?.content || '';
+    if (/<h3[^>]*>/i.test(raw)) {
+      const chunks = raw.split(/(?=<h3[^>]*>)/i).filter(c => /<h3/i.test(c));
+      const secs = chunks.map(chunk => {
+        const m = chunk.match(/<h3[^>]*>([\s\S]*?)<\/h3>([\s\S]*)/i);
+        return { title: m ? sectionToText(m[1]) : '', body: m ? sectionToText(m[2]) : '' };
+      });
+      setEditSections(secs.length ? secs : [{ title: '', body: sectionToText(raw) }]);
+      setEditSectioned(secs.length > 0);
+    } else {
+      setEditSections([{ title: '', body: sectionToText(raw) }]);
+      setEditSectioned(false);
+    }
+    setEditContentOpen(true);
+  };
+  const handleSaveContent = async () => {
+    const rebuilt = editSectioned
+      ? editSections.map(s => {
+          const body = s.body.trim() ? `<div>${s.body.trim().replace(/\n/g, '<br/>')}</div>` : '';
+          return `<h3>${(s.title || 'Section').trim()}</h3>${body}`;
+        }).join('')
+      : `<p>${(editSections[0]?.body || '').trim().replace(/\n/g, '<br/>')}</p>`;
+    await runAction(
+      () => agendaApi.update(id(), { content: rebuilt }),
+      'Content updated',
+    );
+    setEditContentOpen(false);
+  };
+  const setSectionBody = (idx: number, val: string) =>
+    setEditSections(prev => prev.map((x, i) => (i === idx ? { ...x, body: val } : x)));
+  const handleTag = () => {
+    if (!reviewerIds.length) { message.warning('Pick at least one reviewer.'); return; }
+    return runAction(() => agendaApi.tagReviewers(id(), reviewerIds.map(Number), newCommentsText || undefined), 'Reviewers tagged');
+  };
+  const handleComment = () => {
+    if (!newCommentsText.trim()) return;
+    return runAction(() => agendaApi.addComment(id(), newCommentsText), 'Comment added');
+  };
+  const handleDelete = async (itemId: string) => {
+    try {
+      await agendaApi.remove(Number(itemId));
+      message.success('Agenda item deleted');
+      setSelectedAgendaIdForReview(null);
+      await refreshData();
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : 'Failed to delete');
+    }
+  };
+
+  // Kanban columns — neutral surfaces; status color via dot / badge / card accent.
+  const NEUTRAL_COL = 'bg-slate-50/80 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800';
+  const boardColumns = [
+    { title: 'Draft', status: 'Draft', col: NEUTRAL_COL, dot: 'bg-slate-400', accent: 'before:bg-slate-400', badge: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-100' },
+    { title: 'Under Review', status: 'Under Review', col: NEUTRAL_COL, dot: 'bg-amber-500', accent: 'before:bg-amber-500', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-500/25 dark:text-amber-200' },
+    { title: 'Approved', status: 'Approved', col: NEUTRAL_COL, dot: 'bg-emerald-500', accent: 'before:bg-emerald-500', badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/25 dark:text-emerald-200' },
+    { title: 'Rejected', status: 'Rejected', col: NEUTRAL_COL, dot: 'bg-rose-500', accent: 'before:bg-rose-500', badge: 'bg-rose-100 text-rose-800 dark:bg-rose-500/25 dark:text-rose-200' },
+    { title: 'Published', status: 'Published', col: NEUTRAL_COL, dot: 'bg-indigo-500', accent: 'before:bg-indigo-500', badge: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/25 dark:text-indigo-200' },
+  ];
+
+  const statusTagColor = (status: string): string => {
+    if (status === 'Under Review') return 'warning';
+    if (status === 'Approved') return 'success';
+    if (status === 'Rejected') return 'error';
+    if (status === 'Published') return 'processing';
+    return 'default';
+  };
+
+  // At-a-glance status badge shown on agenda cards. "Under Review" reads as "Pending".
+  const statusMeta = (status: string): { label: string; cls: string; dot: string } => {
+    switch (status) {
+      case 'Under Review': return { label: 'Pending', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200', dot: 'bg-amber-500' };
+      case 'Approved': return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200', dot: 'bg-emerald-500' };
+      case 'Rejected': return { label: 'Rejected', cls: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200', dot: 'bg-rose-500' };
+      case 'Published': return { label: 'Published', cls: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200', dot: 'bg-indigo-500' };
+      default: return { label: 'Draft', cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300', dot: 'bg-slate-400' };
+    }
+  };
+  const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
+    const m = statusMeta(status);
+    return (
+      <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full ${m.cls}`}>
+        <span className={`w-1.5 h-1.5 rounded-full ${m.dot}`} />{m.label}
+      </span>
+    );
+  };
+
+  const tableColumns = [
+    { title: 'Agenda Item Title', dataIndex: 'title', key: 'title', render: (text: string) => <span className="font-semibold text-slate-800 dark:text-slate-200">{text}</span> },
+    { title: 'Template', dataIndex: 'templateName', key: 'templateName' },
+    { title: 'Created By', dataIndex: 'createdBy', key: 'createdBy' },
+    {
+      title: 'Status', dataIndex: 'status', key: 'status',
+      render: (status: string) => <Tag color={statusTagColor(status)}>{status}</Tag>
+    },
+    { title: 'Stage', dataIndex: 'currentStage', key: 'currentStage', render: (stage: string) => <Tag color="blue">{stage}</Tag> },
+    { title: 'Due Date', dataIndex: 'dueDate', key: 'dueDate' },
+    {
+      title: 'Actions', key: 'actions', width: 160,
+      render: (_: unknown, record: AgendaItem) => {
+        const canDelete = isAdmin || (isCreator && record.status === 'Draft' && record.createdBy === user?.name);
+        return (
+          <Space>
+            <Button type="link" onClick={() => setSelectedAgendaIdForReview(record.id)}>Open</Button>
+            {canDelete && (
+              <Popconfirm title="Delete this agenda item?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(record.id)}>
+                <Button type="text" danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            )}
+          </Space>
+        );
+      }
+    }
+  ];
+
+  // ---------------------------------------------------------------- Review screen
+  if (selectedAgendaIdForReview) {
+    if (detailLoading && !currentReviewItem) {
+      return <div className="flex justify-center py-20"><Spin size="large" /></div>;
+    }
+    if (!currentReviewItem) {
+      return (
+        <div className="space-y-4">
+          <Button icon={<ArrowLeftOutlined />} onClick={() => setSelectedAgendaIdForReview(null)}>Back to Queue</Button>
+          <Empty description="Agenda item not found" />
+        </div>
+      );
+    }
+    const status = currentReviewItem.status;
+    return (
+      <div className="space-y-6 animate-fadeIn">
+        <div className="flex items-center justify-between">
+          <Button icon={<ArrowLeftOutlined />} onClick={() => setSelectedAgendaIdForReview(null)}>Back to Queue</Button>
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">Current Status:</span>
+            <Tag color={statusTagColor(status)} className="text-sm py-1 px-3 font-semibold">{status} ({currentReviewItem.currentStage})</Tag>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'continuous',
+                    icon: <FilePdfOutlined />,
+                    label: 'PDF with attachments (continuous)',
+                    disabled: !hasPdfAttachment,
+                  },
+                  { key: 'doc', icon: <DownloadOutlined />, label: 'PDF (document only)' },
+                  { type: 'divider' as const },
+                  { key: 'print', icon: <PrinterOutlined />, label: 'Quick print (browser)' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'print') printAgendaDocument(displayContent || renderedContent || '');
+                  else downloadServerPdf(key === 'continuous');
+                },
+              }}
+            >
+              <Button type="dashed" icon={<FilePdfOutlined />} loading={downloadingPdf}>
+                Download PDF <DownOutlined />
+              </Button>
+            </Dropdown>
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'preview', icon: <Html5Outlined />, label: 'Preview accessible HTML (ADA)' },
+                  { key: 'download', icon: <DownloadOutlined />, label: 'Download HTML file' },
+                  { type: 'divider' as const },
+                  { key: 'view', icon: <FilePdfOutlined />, label: 'Open shareable link (PDF)' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'preview') previewAccessibleHtml();
+                  else if (key === 'download') downloadHtml();
+                  else openHtml();
+                },
+              }}
+            >
+              <Button type="primary" ghost icon={<Html5Outlined />}>
+                HTML (ADA) <DownOutlined />
+              </Button>
+            </Dropdown>
+            {(status === 'Draft' || status === 'Rejected') && (isAdmin || (isCreator && currentReviewItem.createdBy === user?.name)) && (
+              <Button
+                type={status === 'Rejected' ? 'primary' : 'default'}
+                icon={<EditOutlined />}
+                onClick={openEditContent}
+                className={status === 'Rejected' ? 'bg-amber-500 hover:bg-amber-400 border-none' : ''}
+              >
+                Edit Content
+              </Button>
+            )}
+            {(isAdmin || (isCreator && currentReviewItem.createdBy === user?.name && status === 'Draft')) && (
+              <Popconfirm title="Delete this agenda item?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(currentReviewItem.id)}>
+                <Button danger icon={<DeleteOutlined />}>Delete</Button>
+              </Popconfirm>
+            )}
+          </div>
+        </div>
+
+        <Row gutter={[16, 16]}>
+          <Col xs={24} lg={16}>
+            <Card title={currentReviewItem.title} variant="borderless" className="shadow-sm">
+              <div className="grid grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-900 p-4 rounded-xl mb-6">
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">STATUS</span>
+                  <StatusBadge status={currentReviewItem.status} />
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">TEMPLATE USED</span>
+                  <span className="font-semibold">{currentReviewItem.templateName || '—'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">CREATED BY</span>
+                  <span className="font-semibold">{currentReviewItem.createdBy} ({currentReviewItem.createdAt})</span>
+                </div>
+                <div>
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">DUE DATE</span>
+                  <span className="font-semibold text-rose-600 dark:text-rose-400">{currentReviewItem.dueDate}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <Divider titlePlacement="left" className="!flex-1 !min-w-[120px]">Agenda Content</Divider>
+                <Space size={6} align="center" wrap>
+                  {hasPdfAttachment && (
+                    <Segmented
+                      size="small"
+                      value={previewMode}
+                      onChange={(v) => setPreviewMode(v as 'document' | 'merged')}
+                      options={[
+                        { label: 'Document', value: 'document' },
+                        { label: 'Continuous PDF', value: 'merged' },
+                      ]}
+                    />
+                  )}
+                  {previewMode === 'document' && (
+                    <>
+                      {translatingContent && <Spin size="small" />}
+                      <Segmented
+                        size="small"
+                        value={contentLang}
+                        onChange={(v) => setContentLang(v as 'Original' | 'EN' | 'ES' | 'FR' | 'ZH')}
+                        options={[
+                          { label: 'Original', value: 'Original' },
+                          { label: 'English', value: 'EN' },
+                          { label: 'Español', value: 'ES' },
+                          { label: 'Français', value: 'FR' },
+                          { label: '中文', value: 'ZH' },
+                        ]}
+                      />
+                    </>
+                  )}
+                </Space>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 shadow-inner mb-6 overflow-hidden bg-white relative">
+                {previewMode === 'merged' ? (
+                  loadingMerged ? (
+                    <div className="flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-400" style={{ height: '600px' }}>
+                      <Spin /> <span className="text-xs">Merging agenda with attached PDF(s)…</span>
+                    </div>
+                  ) : mergedPdfUrl ? (
+                    <iframe
+                      title={`${currentReviewItem.title} merged document`}
+                      src={mergedPdfUrl}
+                      className="w-full border-none bg-white"
+                      style={{ height: '720px' }}
+                    />
+                  ) : (
+                    <div className="flex items-center justify-center text-slate-400 dark:text-slate-400 text-xs" style={{ height: '600px' }}>Merged PDF unavailable.</div>
+                  )
+                ) : (
+                  <iframe
+                    title={`${currentReviewItem.title} document`}
+                    srcDoc={displayContent || renderedContent || '<p style="padding:24px;color:#94a3b8">No content.</p>'}
+                    className="w-full border-none bg-white"
+                    style={{ height: '600px' }}
+                  />
+                )}
+              </div>
+
+              <Divider titlePlacement="left">Media Manager ({currentReviewItem.attachments.length})</Divider>
+              <MediaManager
+                itemId={currentReviewItem.id}
+                attachments={currentReviewItem.attachments}
+                canEdit={status !== 'Published' && !isViewer}
+                onChanged={() => loadAgendaDetail(currentReviewItem.id)}
+              />
+            </Card>
+          </Col>
+
+          <Col xs={24} lg={8}>
+            <div className="space-y-6">
+              {/* Draft → submit for review */}
+              {(status === 'Draft' || status === 'Rejected') && (isAdmin || isCreator) && (
+                <Card title={status === 'Rejected' ? 'Fix & Re-submit' : 'Submit for Review'} variant="borderless" className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20">
+                  <div className="space-y-3">
+                     {status === 'Rejected' && (
+                       <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 rounded-md px-2.5 py-2">
+                         This agenda was sent back. Edit the content to fix the issues, then re-submit.
+                         <Button size="small" type="primary" icon={<EditOutlined />} onClick={openEditContent} className="mt-2 bg-amber-500 hover:bg-amber-400 border-none block">Edit Content</Button>
+                       </div>
+                     )}
+                     <p className="text-xs text-slate-500 dark:text-slate-400">Choose the approval workflow and (optionally) tag specific reviewers.</p>
+                     <Select
+                       className="w-full"
+                       placeholder="Select workflow"
+                       value={submitWorkflowId}
+                       onChange={(v) => { setSubmitWorkflowId(v); setReviewerIds([]); }}
+                       options={workflowOptions}
+                     />
+                     <Select
+                       className="w-full"
+                       mode="multiple"
+                       disabled={!submitWorkflowId}
+                       placeholder={
+                         !submitWorkflowId
+                           ? 'Select a workflow first'
+                           : submitTargetStage
+                           ? `Tag reviewers for “${submitTargetStage.name}” (optional)`
+                           : 'Tag reviewers (optional)'
+                       }
+                       value={reviewerIds}
+                       onChange={setReviewerIds}
+                       options={submitReviewerOptions ?? memberOptions}
+                       maxTagCount={2}
+                     />
+                     {submitWorkflowId && submitTargetStage && (
+                       <div className="text-[11px] text-slate-400 dark:text-slate-500 -mt-1">
+                         {submitReviewerOptions
+                           ? `Showing the ${submitReviewerOptions.length} member${submitReviewerOptions.length === 1 ? '' : 's'} authorized for the “${submitTargetStage.name}” stage. Left empty, its assignees are notified automatically.`
+                           : `The “${submitTargetStage.name}” stage is unrestricted — anyone can be tagged.`}
+                       </div>
+                     )}
+                     <Input.TextArea rows={2} placeholder="Note (optional)" value={newCommentsText} onChange={e => setNewCommentsText(e.target.value)} />
+                     <Button type="primary" block icon={<SendOutlined />} loading={actionLoading} onClick={handleSubmit}>Submit for Review</Button>
+                  </div>
+                </Card>
+              )}
+
+              {/* Under review, but this user can't act on the current stage →
+                  no decision buttons; explain who is eligible instead. */}
+              {status === 'Under Review' && !isUserAssignedToCurrentStage && (
+                <Card variant="borderless" className="shadow-sm bg-slate-50 dark:bg-slate-900/60">
+                  <div className="flex items-start gap-3">
+                    <span className="w-9 h-9 rounded-lg shrink-0 bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center">
+                      <ClockCircleOutlined />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+                        Awaiting review at &ldquo;{currentStageEligibility?.stageName || currentReviewItem.currentStage}&rdquo;
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                        {currentStageEligibility?.who.length
+                          ? <>Only <span className="font-semibold text-slate-700 dark:text-slate-300">{currentStageEligibility.who.join(' · ')}</span> can approve or reject this stage.</>
+                          : 'Only the reviewers assigned to this stage can approve or reject it.'}
+                      </div>
+                    </div>
+                  </div>
+                </Card>
+              )}
+
+              {/* Under review → decision + tagging */}
+              {status === 'Under Review' && isUserAssignedToCurrentStage && (
+                <Card title="Review Decision Panel" variant="borderless" className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20">
+                  <div className="space-y-4">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Provide feedback and record your decision. Advancement follows the stage&apos;s approval rule.</p>
+                    <Input.TextArea placeholder="Approval note, rejection justification, or requested changes..." rows={4} value={newCommentsText} onChange={(e) => setNewCommentsText(e.target.value)} />
+                    <div className="flex flex-col gap-2 pt-1">
+                      <Button type="primary" icon={<CheckCircleOutlined />} loading={actionLoading} onClick={handleApprove} className="bg-emerald-600 hover:bg-emerald-500 border-none">Approve</Button>
+                      <Button type="dashed" icon={<ExclamationCircleOutlined />} loading={actionLoading} onClick={handleRequestChanges}>Request Changes</Button>
+                      <Button danger type="primary" icon={<CloseCircleOutlined />} loading={actionLoading} onClick={openRejectModal}>Reject &amp; send back</Button>
+                    </div>
+                    <Divider className="!my-2" />
+                    <Select className="w-full" mode="multiple" placeholder="Tag more reviewers" value={reviewerIds} onChange={setReviewerIds} options={reviewPanelReviewerOptions ?? memberOptions} maxTagCount={2} />
+                    <Button block icon={<UsergroupAddOutlined />} loading={actionLoading} onClick={handleTag}>Tag Reviewers</Button>
+                  </div>
+                </Card>
+              )}
+
+              {/* Reject → ask which stage the agenda is sent back to */}
+              <Modal
+                title={<span className="flex items-center gap-2"><CloseCircleOutlined className="text-rose-500" /> Reject &amp; send back</span>}
+                open={rejectModalOpen}
+                onCancel={() => setRejectModalOpen(false)}
+                okText="Confirm rejection"
+                okButtonProps={{ danger: true, loading: actionLoading }}
+                onOk={handleReject}
+                destroyOnHidden
+              >
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                  Choose which stage this agenda should return to. The team responsible for that
+                  stage will see it back in their queue and can fix and re-submit it.
+                </p>
+                <div className="mb-3">
+                  <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">Send back to</label>
+                  <Select
+                    className="w-full"
+                    placeholder="Select a stage"
+                    value={sendBackTarget || undefined}
+                    onChange={(v) => setSendBackTarget(v ?? '')}
+                    options={rejectTargets}
+                  />
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
+                    From <strong>{currentReviewItem?.currentStage}</strong> →{' '}
+                    <strong className="text-rose-600 dark:text-rose-400">
+                      {rejectTargets.find(t => t.value === sendBackTarget)?.label || 'select a stage'}
+                    </strong>
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 block mb-1">Reason (recommended)</label>
+                  <Input.TextArea
+                    rows={3}
+                    placeholder="Explain what needs to be fixed before it can move forward again..."
+                    value={newCommentsText}
+                    onChange={(e) => setNewCommentsText(e.target.value)}
+                  />
+                </div>
+              </Modal>
+
+              {/* Edit content — drafter fixes a rejected/draft agenda before re-submitting */}
+              <Modal
+                title={<span className="flex items-center gap-2"><EditOutlined className="text-indigo-500" /> Edit agenda content</span>}
+                open={editContentOpen}
+                onCancel={() => setEditContentOpen(false)}
+                okText="Save content"
+                okButtonProps={{ loading: actionLoading }}
+                onOk={handleSaveContent}
+                width={760}
+                destroyOnHidden
+              >
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+                  Fix the issues raised in the review, then save. After saving you can re-submit it for review below.
+                </p>
+                {editSectioned ? (
+                  <div className="space-y-4 max-h-[58vh] overflow-y-auto pr-1">
+                    {editSections.map((s, idx) => (
+                      <div key={idx}>
+                        <label className="text-[12px] font-semibold text-slate-700 dark:text-slate-200 block mb-1">
+                          {s.title || `Section ${idx + 1}`}
+                        </label>
+                        <Input.TextArea
+                          value={s.body}
+                          onChange={(e) => setSectionBody(idx, e.target.value)}
+                          autoSize={{ minRows: 3, maxRows: 12 }}
+                          placeholder="Enter this section's text…"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <Input.TextArea
+                    value={editSections[0]?.body || ''}
+                    onChange={(e) => setSectionBody(0, e.target.value)}
+                    autoSize={{ minRows: 12, maxRows: 24 }}
+                    placeholder="Agenda content…"
+                  />
+                )}
+                <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-2">
+                  Plain text — just type. Line breaks are kept. The document preview updates after you save.
+                </div>
+              </Modal>
+
+              {/* Pre-publish stage → let admins paste the recorded meeting link early */}
+              {isAdmin && status === 'Under Review' && isAtPrePublishStage && (
+                <Card title="Recorded Meeting Link" variant="borderless" className="shadow-sm ring-1 ring-rose-200 dark:ring-rose-900/50">
+                  <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1"><YoutubeOutlined className="text-rose-500" /> YouTube link (shown on the public site)</label>
+                  <Input
+                    placeholder="https://www.youtube.com/watch?v=…"
+                    value={recordingUrl}
+                    onChange={(e) => setRecordingUrl(e.target.value)}
+                    allowClear
+                  />
+                  <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 mb-3">Optional — paste it now at the last stage before publish; it will appear on the public landing page once published.</div>
+                  <Button block icon={<YoutubeOutlined />} loading={actionLoading} onClick={handleSaveRecording}>Save recording link</Button>
+                </Card>
+              )}
+
+              {/* Approved → publish */}
+              {status === 'Approved' && isAdmin && (
+                <Card title="Ready to Publish" variant="borderless" className="shadow-md ring-1 ring-emerald-200 dark:ring-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">All approvals are complete. Publish to the public record.</p>
+                  <div className="mb-3">
+                    <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1"><YoutubeOutlined className="text-rose-500" /> Recorded meeting link (YouTube)</label>
+                    <Input
+                      placeholder="https://www.youtube.com/watch?v=…  (shown on the public site)"
+                      value={recordingUrl}
+                      onChange={(e) => setRecordingUrl(e.target.value)}
+                      allowClear
+                    />
+                    <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">Optional — paste the YouTube link of the recorded Zoom meeting; it will appear on the public landing page.</div>
+                  </div>
+                  <Button type="primary" block icon={<CloudUploadOutlined />} loading={actionLoading} onClick={handlePublish} className="bg-indigo-600 hover:bg-indigo-500 border-none">Publish Agenda</Button>
+                </Card>
+              )}
+
+              {/* Schedule automated stage-advance / publish / reminders */}
+              {isAdmin && status !== 'Published' && (
+                <ScheduleManager targetType="Agenda" targetId={Number(currentReviewItem.id)} />
+              )}
+
+              {/* Reviewers status */}
+              {currentReviewItem.reviews && currentReviewItem.reviews.length > 0 && (
+                <Card title="Reviewer Decisions" variant="borderless" className="shadow-sm">
+                  <div className="space-y-2">
+                    {currentReviewItem.reviews.map(r => (
+                      <div key={r.id} className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">{r.user.name}</span>
+                        <Tag color={r.decision === 'Approved' ? 'success' : r.decision === 'Rejected' ? 'error' : r.decision === 'Changes Requested' ? 'warning' : 'default'} className="m-0">{r.decision}</Tag>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+
+              <Card title="Approval Trail & History" variant="borderless" className="shadow-sm">
+                <Timeline
+                  mode="start"
+                  items={currentReviewItem.history.map(hist => {
+                    let dotColor = 'blue';
+                    if (hist.action === 'Created') dotColor = 'gray';
+                    else if (hist.action === 'Approved') dotColor = 'green';
+                    else if (hist.action === 'Published') dotColor = 'indigo';
+                    else if (hist.action === 'Rejected') dotColor = 'red';
+                    else if (hist.action === 'Changes Requested') dotColor = 'orange';
+                    return {
+                      key: hist.id,
+                      color: dotColor,
+                      content: (
+                        <>
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">{hist.action} by {hist.user}</div>
+                          <div className="text-[10px] text-slate-400 dark:text-slate-400">{hist.role} • {hist.date}</div>
+                          {hist.comment && (
+                            <div className="mt-1 p-2 rounded bg-slate-50 dark:bg-slate-900 border border-slate-100 dark:border-slate-800 text-[11px] italic text-slate-500 dark:text-slate-400">&quot;{hist.comment}&quot;</div>
+                          )}
+                        </>
+                      ),
+                    };
+                  })}
+                />
+              </Card>
+
+              <Card title="Discussion" variant="borderless" className="shadow-sm">
+                <div className="space-y-4 max-h-64 overflow-y-auto pr-1 mb-3">
+                  {currentReviewItem.comments.length > 0 ? (
+                    currentReviewItem.comments.map(c => (
+                      <div key={c.id} className="p-3 bg-slate-50 dark:bg-slate-900 rounded-lg border border-slate-100 dark:border-slate-800 text-xs">
+                        <div className="flex justify-between items-center mb-1">
+                          <span className="font-bold text-slate-800 dark:text-slate-200">{c.author}</span>
+                          <span className="text-[10px] text-slate-400 dark:text-slate-400">{c.date}</span>
+                        </div>
+                        <div className="text-[10px] text-indigo-500 mb-1">{c.role}</div>
+                        <div className="text-slate-600 dark:text-slate-400 italic">&quot;{c.text}&quot;</div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-slate-400 dark:text-slate-400 text-center py-6 text-xs">No discussion yet.</div>
+                  )}
+                </div>
+                {(status === 'Draft' || status === 'Under Review' || status === 'Approved') && !isViewer && (
+                  <div className="flex gap-2">
+                    <Input placeholder="Add a comment..." value={newCommentsText} onChange={e => setNewCommentsText(e.target.value)} onPressEnter={handleComment} />
+                    <Button onClick={handleComment} loading={actionLoading}>Post</Button>
+                  </div>
+                )}
+              </Card>
+            </div>
+          </Col>
+        </Row>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------- List / board / create
+  return (
+    <div className="space-y-6 animate-fadeIn">
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 sm:p-5">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="hidden sm:flex items-center justify-center w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 shrink-0">
+              <ProfileOutlined className="text-xl" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-lg sm:text-xl font-bold m-0 text-slate-800 dark:text-slate-100 leading-tight">Meeting Agendas Pipeline</h2>
+              <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm m-0 mt-0.5">Draft, track progress, review clauses, and authorize publication of official council agenda files.</p>
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 lg:shrink-0">
+            <div className="overflow-x-auto">
+              <Segmented
+                block
+                className="min-w-max"
+                value={viewMode === 'create' ? 'board' : viewMode}
+                onChange={(v) => setViewMode(v as 'board' | 'list' | 'calendar')}
+                options={[
+                  { value: 'board', label: 'Pipeline Board', icon: <AppstoreOutlined /> },
+                  { value: 'list', label: 'Search Table', icon: <UnorderedListOutlined /> },
+                  { value: 'calendar', label: 'Calendar', icon: <CalendarOutlined /> },
+                ]}
+              />
+            </div>
+            {canCreateAgenda && (
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setViewMode('create')} className="w-full sm:w-auto shrink-0">
+                {isCityClerk && !isAdmin ? 'Request Agenda' : 'Create Agenda Item'}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {viewMode === 'create' && (
+        <Card title="Draft New Agenda Item" variant="borderless" className="shadow-sm">
+          <Form form={createForm} layout="vertical" onFinish={handleCreateAgenda}>
+            <Row gutter={16}>
+              <Col xs={24} md={16}>
+                <Form.Item name="title" label="Agenda Item Title" rules={[{ required: true, message: 'Please enter title' }]}>
+                  <Input placeholder="e.g. Resolution to Install Crosswalks near Oakridge Elementary" />
+                </Form.Item>
+              </Col>
+              <Col xs={24} md={8}>
+                <Form.Item name="dueDate" label="Due Date (Target Meeting Date)" rules={[{ required: true, message: 'Select target date' }]}>
+                  <DatePicker className="w-full" />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Row gutter={16}>
+              <Col xs={24}>
+                <Form.Item name="templateId" label="Legislative Template">
+                  <Select placeholder="Choose Layout (optional)" allowClear onChange={(v) => setSelectedTemplateId(v || '')} options={templates.map(t => ({ value: t.id, label: t.name }))} />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Divider titlePlacement="left">Content</Divider>
+            {editableSections.length > 0 ? (
+              <div className="space-y-4 p-6 bg-slate-50 dark:bg-slate-900 rounded-xl mb-6">
+                <p className="text-xs text-indigo-500 font-semibold mb-2">
+                  Sections for template: {selectedTemplate?.name} ({editableSections.length})
+                </p>
+                {editableSections.map(s => {
+                  const numberedBefore = editableSections.filter((x, idx) => x.numbered && idx < editableSections.indexOf(s)).length;
+                  const letter = s.numbered ? `${String.fromCharCode(65 + numberedBefore)}. ` : '';
+                  return (
+                    <Form.Item
+                      key={s.id}
+                      name={`section_${s.id}`}
+                      initialValue={sectionToText(s.body)}
+                      label={<span className="font-semibold">{letter}{s.title || 'Untitled Section'}</span>}
+                    >
+                      <Input.TextArea autoSize={{ minRows: 2, maxRows: 8 }} placeholder={`Standard text for ${s.title || 'this section'}…`} />
+                    </Form.Item>
+                  );
+                })}
+              </div>
+            ) : selectedTemplate && selectedTemplate.fields && selectedTemplate.fields.length > 0 ? (
+              <div className="space-y-4 p-6 bg-slate-50 dark:bg-slate-900 rounded-xl mb-6">
+                <p className="text-xs text-indigo-500 font-semibold mb-4">Required fields for template: {selectedTemplate.name}</p>
+                {selectedTemplate.fields.map(field => (
+                  <Form.Item key={field} name={`field_${field}`} label={field} rules={[{ required: true, message: `Please write content for ${field}` }]}>
+                    <Input.TextArea rows={3} placeholder={`Input content detailing ${field.toLowerCase()}...`} />
+                  </Form.Item>
+                ))}
+              </div>
+            ) : (
+              <Form.Item name="generalContent" label="General Text Editor" rules={[{ required: true, message: 'Please write content' }]}>
+                <Input.TextArea rows={8} placeholder="Draft the body contents of the agenda here..." />
+              </Form.Item>
+            )}
+
+            <Divider titlePlacement="left">Attachments (PDF & files)</Divider>
+            <Upload.Dragger
+              customRequest={uploadPendingFile}
+              showUploadList={false}
+              multiple
+              disabled={uploadingCreate}
+              accept="application/pdf,video/*,audio/*,image/*,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv"
+              className="!mb-4"
+            >
+              <p className="ant-upload-drag-icon"><InboxOutlined className="!text-indigo-500" /></p>
+              <p className="ant-upload-text font-semibold">Click or drag a PDF (or other file) to attach</p>
+              <p className="ant-upload-hint text-xs">PDFs can be appended continuously inside the agenda document when you download it.</p>
+            </Upload.Dragger>
+            {uploadingCreate && <div className="text-xs text-indigo-500 mb-3 flex items-center gap-2"><Spin size="small" /> Uploading…</div>}
+            {pendingFiles.length > 0 && (
+              <div className="space-y-2 mb-4">
+                {pendingFiles.map((pf, i) => (
+                  <div key={pf.file_key} className="flex items-center justify-between gap-3 p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+                    <span className="flex items-center gap-2 min-w-0 text-xs">
+                      <FilePdfOutlined className={pf.kind === 'PDF' ? 'text-rose-500' : 'text-slate-400 dark:text-slate-400'} />
+                      <span className="truncate font-medium text-slate-700 dark:text-slate-200">{pf.name}</span>
+                      <Tag className="!m-0">{pf.kind}</Tag>
+                    </span>
+                    <Button type="text" size="small" danger icon={<CloseOutlined />} onClick={() => setPendingFiles(prev => prev.filter((_, idx) => idx !== i))} />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-slate-800 pt-4">
+              <Button onClick={() => { setPendingFiles([]); setViewMode('board'); }}>Cancel</Button>
+              <Button type="primary" htmlType="submit" loading={creating} disabled={uploadingCreate}>Save Draft</Button>
+            </div>
+          </Form>
+        </Card>
+      )}
+
+      {viewMode === 'board' && (
+        <Row gutter={[16, 16]} wrap={false} className="overflow-x-auto pb-4">
+          {boardColumns.map(col => {
+            const items = agendaItems.filter(item => item.status === col.status);
+            return (
+              <Col key={col.status} xs={20} sm={12} lg={5} style={{ flex: '1 0 0%', minWidth: '248px' }}>
+                <div className={`rounded-2xl border shadow-sm flex flex-col h-[620px] overflow-hidden ${col.col}`}>
+                  <div className="flex justify-between items-center px-4 py-3 bg-white/60 dark:bg-slate-950/30 backdrop-blur-sm border-b border-black/5 dark:border-white/10">
+                    <span className="flex items-center gap-2 font-bold text-sm text-slate-800 dark:text-slate-100">
+                      <span className={`w-2.5 h-2.5 rounded-full ${col.dot}`} />
+                      {col.title}
+                    </span>
+                    <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${col.badge}`}>{items.length}</span>
+                  </div>
+                  <div className="flex-1 overflow-y-auto space-y-3 p-3">
+                    {items.length === 0 && (
+                      <div className="h-full min-h-[120px] flex items-center justify-center text-[11px] text-slate-400 dark:text-slate-500 italic">No items</div>
+                    )}
+                    {items.map(item => {
+                      const overdue = !!item.dueDate && item.dueDate < todayStr && item.status !== 'Published';
+                      const atts = item.attachments?.length || 0;
+                      const cmts = item.comments?.length || 0;
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={() => setSelectedAgendaIdForReview(item.id)}
+                          className={`relative bg-white dark:bg-slate-900 rounded-xl p-3.5 pl-4 shadow-sm ring-1 ring-slate-200 dark:ring-slate-800 hover:shadow-lg hover:ring-indigo-300 dark:hover:ring-indigo-700 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer before:absolute before:left-0 before:top-3 before:bottom-3 before:w-1 before:rounded-full ${col.accent}`}
+                        >
+                          {/* Where it is in the workflow */}
+                          <div className="flex items-center gap-1.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-indigo-500 dark:text-indigo-400 truncate">
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${col.dot}`} />
+                            <span className="truncate">{item.currentStage || col.title}</span>
+                          </div>
+
+                          <div className="font-semibold text-[13px] leading-snug text-slate-900 dark:text-slate-100 line-clamp-2 mb-2.5">{item.title}</div>
+
+                          {/* Details */}
+                          <div className="flex flex-col gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-2">
+                            <span className="flex items-center gap-1.5 truncate"><UserOutlined className="text-slate-400" /> {item.createdBy || '—'}</span>
+                            <span className={`flex items-center gap-1.5 ${overdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}`}>
+                              <CalendarOutlined className={overdue ? 'text-rose-500' : 'text-slate-400'} />
+                              {item.dueDate ? (overdue ? `Overdue · ${item.dueDate}` : `Due ${item.dueDate}`) : 'No due date'}
+                            </span>
+                          </div>
+
+                          {/* Footer indicators */}
+                          <div className="flex items-center gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-[10px] text-slate-400 dark:text-slate-500">
+                            {atts > 0 && <span className="flex items-center gap-1"><PaperClipOutlined /> {atts}</span>}
+                            {cmts > 0 && <span className="flex items-center gap-1"><MessageOutlined /> {cmts}</span>}
+                            {item.templateName && <span className="truncate ml-auto italic">{item.templateName}</span>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </Col>
+            );
+          })}
+        </Row>
+      )}
+
+      {viewMode === 'list' && (
+        <Card variant="borderless" className="shadow-sm">
+          <Table columns={tableColumns} dataSource={agendaItems} rowKey="id" pagination={{ pageSize: 10 }} />
+        </Card>
+      )}
+
+      {viewMode === 'calendar' && (() => {
+        const monthLabel = new Date(agendaCalMonth.y, agendaCalMonth.m, 1).toLocaleString('en-US', { month: 'long' });
+        const firstWeekday = new Date(agendaCalMonth.y, agendaCalMonth.m, 1).getDay();
+        const daysInMonth = new Date(agendaCalMonth.y, agendaCalMonth.m + 1, 0).getDate();
+        const shift = (delta: number) => {
+          const d = new Date(agendaCalMonth.y, agendaCalMonth.m + delta, 1);
+          setAgendaCalMonth({ y: d.getFullYear(), m: d.getMonth() });
+        };
+        // Group agenda items by their due date (target meeting date).
+        const byDate: Record<string, AgendaItem[]> = {};
+        agendaItems.forEach(it => {
+          const d = String(it.dueDate || '').slice(0, 10);
+          if (d) (byDate[d] ||= []).push(it);
+        });
+        return (
+          <Card variant="borderless" className="shadow-sm">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 m-0">{monthLabel} {agendaCalMonth.y}</h3>
+              <div className="flex items-center gap-2">
+                <Button size="small" onClick={() => shift(-1)}>‹ Prev</Button>
+                <Button size="small" onClick={() => { const d = new Date(); setAgendaCalMonth({ y: d.getFullYear(), m: d.getMonth() }); }}>Today</Button>
+                <Button size="small" onClick={() => shift(1)}>Next ›</Button>
+              </div>
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400 dark:text-slate-500 mb-1">
+              {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => <div key={d}>{d}</div>)}
+            </div>
+            <div className="grid grid-cols-7 gap-1">
+              {Array.from({ length: firstWeekday }).map((_, i) => <div key={`pad-${i}`} className="min-h-[104px] rounded-lg bg-slate-50/50 dark:bg-slate-900/40" />)}
+              {Array.from({ length: daysInMonth }, (_, i) => {
+                const dayNum = i + 1;
+                const dateStr = `${agendaCalMonth.y}-${String(agendaCalMonth.m + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                const dayItems = byDate[dateStr] || [];
+                const isToday = dateStr === todayStr;
+                return (
+                  <div key={dayNum} className={`min-h-[104px] rounded-lg border p-1.5 flex flex-col gap-1 ${isToday ? 'border-indigo-400 bg-indigo-50/40 dark:bg-indigo-500/10' : 'border-slate-100 dark:border-slate-800'}`}>
+                    <div className={`text-[11px] font-bold ${isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>{dayNum}</div>
+                    <div className="flex flex-col gap-1 overflow-hidden">
+                      {dayItems.slice(0, 3).map(it => {
+                        const m = statusMeta(it.status);
+                        return (
+                          <button
+                            key={it.id}
+                            onClick={() => setSelectedAgendaIdForReview(it.id)}
+                            title={`${it.title} — ${m.label}`}
+                            className={`text-left text-[10px] leading-tight px-1.5 py-1 rounded-md truncate font-semibold hover:opacity-80 transition-opacity ${m.cls}`}
+                          >
+                            <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle ${m.dot}`} />
+                            {it.title}
+                          </button>
+                        );
+                      })}
+                      {dayItems.length > 3 && (
+                        <span className="text-[9px] text-slate-400 dark:text-slate-500 font-semibold pl-1">+{dayItems.length - 3} more</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {/* Legend */}
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+              {['Draft', 'Under Review', 'Approved', 'Rejected', 'Published'].map(s => {
+                const m = statusMeta(s);
+                return <span key={s} className="inline-flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${m.dot}`} />{m.label}</span>;
+              })}
+            </div>
+          </Card>
+        );
+      })()}
+    </div>
+  );
+};

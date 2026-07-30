@@ -1,0 +1,11 @@
+services:
+  frontend:
+    image: ${DOCKERHUB_USERNAME}/lms-learner-frontend:latest
+    container_name: lms-learner-frontend
+    restart: unless-stopped
+    # Host 3001 -> container 3000 (Next.js standalone server listens on 3000).
+    # The workflow healthcheck curls http://localhost:3001 on the host.
+    ports:
+      - "3001:3000"
+    environment:
+      - NODE_ENV=production

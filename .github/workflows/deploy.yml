@@ -1,0 +1,134 @@
+name: Build and Deploy Learner Frontend
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-and-push:
+    name: Build & Push Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to DockerHub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and Push Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_BASE_URL=http://${{ vars.EC2_HOST }}:8000
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/lms-learner-frontend:latest
+            ${{ vars.DOCKERHUB_USERNAME }}/lms-learner-frontend:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to EC2
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.EC2_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          echo -e "Host *\n\tStrictHostKeyChecking no\n\tUserKnownHostsFile /dev/null\n" > ~/.ssh/config
+
+      - name: Create deploy directory on EC2
+        run: |
+          ssh ${{ vars.EC2_USER }}@${{ vars.EC2_HOST }} "mkdir -p ~/app/learner-frontend"
+
+      - name: Upload docker-compose.prod.yml to EC2
+        run: |
+          scp docker-compose.prod.yml ${{ vars.EC2_USER }}@${{ vars.EC2_HOST }}:~/app/learner-frontend/
+
+      - name: Deploy Stack
+        run: |
+          ssh ${{ vars.EC2_USER }}@${{ vars.EC2_HOST }} "
+            cd ~/app/learner-frontend
+
+            # Securely write the runtime environment file as a single file.
+            cat << 'EOF' > .env.local
+          ${{ secrets.ENV_FILE_LOCAL }}
+          EOF
+
+            # Write DOCKERHUB_USERNAME to .env so docker-compose can interpolate
+            # it for the image name.
+            echo 'DOCKERHUB_USERNAME=${{ vars.DOCKERHUB_USERNAME }}' > .env
+
+            # Also export it in the active shell session for redundancy.
+            export DOCKERHUB_USERNAME='${{ vars.DOCKERHUB_USERNAME }}'
+
+            # Login to Docker Hub on the EC2 host.
+            echo '${{ secrets.DOCKERHUB_TOKEN }}' | docker login -u '${{ vars.DOCKERHUB_USERNAME }}' --password-stdin
+
+            # Detect whether to use 'docker-compose' or 'docker compose'.
+            if command -v docker-compose >/dev/null 2>&1; then
+              COMPOSE='docker-compose'
+            else
+              COMPOSE='docker compose'
+            fi
+            echo \"Using compose command: \$COMPOSE\"
+
+            # Stop existing services for a clean state.
+            echo 'Stopping existing services...'
+            \$COMPOSE -f docker-compose.prod.yml down --remove-orphans || true
+
+            # Pull the fresh production image.
+            echo 'Pulling fresh Docker images...'
+            \$COMPOSE -f docker-compose.prod.yml pull
+
+            # Boot up the stack.
+            echo 'Starting services...'
+            \$COMPOSE -f docker-compose.prod.yml up -d
+          "
+
+      - name: Verify deployment
+        run: |
+          ssh ${{ vars.EC2_USER }}@${{ vars.EC2_HOST }} "
+            cd ~/app/learner-frontend
+
+            if command -v docker-compose >/dev/null 2>&1; then
+              COMPOSE='docker-compose'
+            else
+              COMPOSE='docker compose'
+            fi
+            echo \"Using compose command: \$COMPOSE\"
+
+            echo 'Waiting for service startup (8s)...'
+            sleep 8
+
+            echo 'Service Status:'
+            \$COMPOSE -f docker-compose.prod.yml ps
+
+            echo 'Frontend Startup Logs:'
+            \$COMPOSE -f docker-compose.prod.yml logs frontend --tail 50
+
+            echo 'Performing healthcheck verification...'
+            if curl -sf -I http://localhost:3001 > /dev/null; then
+              echo 'Deployment verification SUCCESSFUL!'
+            else
+              echo 'Deployment verification FAILED! Frontend not responding on port 3001.'
+              exit 1
+            fi
+
+            echo 'Cleaning up unused Docker resources...'
+            docker system prune -af
+          "
