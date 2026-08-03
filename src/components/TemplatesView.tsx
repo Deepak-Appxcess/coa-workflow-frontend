@@ -13,8 +13,6 @@ import {
   EditOutlined,
   DeleteOutlined,
   FullscreenOutlined,
-  ArrowUpOutlined,
-  ArrowDownOutlined,
   HolderOutlined,
   DownOutlined,
   RightOutlined,
@@ -419,6 +417,45 @@ function htmlToSections(html: string): Section[] | null {
   return null;
 }
 
+// Reconstruct the structured section model from the *rendered* agenda markup that
+// `sectionsRenderBody` produces. Unlike `htmlToSections` (which reads a frozen
+// base64 snapshot), this reflects whatever is currently in the HTML — so edits
+// made in the Custom HTML editor flow back to the sections model and the preview.
+// Returns null when the HTML has no agenda markup at all (genuinely custom/Smarty).
+let parseCounter = 0;
+function parseSectionMarkup(html: string): Section[] | null {
+  if (typeof window === 'undefined' || typeof DOMParser === 'undefined') return null;
+  const src = (html || '').replace(/<!--SECTIONS:[A-Za-z0-9+/=]*-->/g, '');
+  const doc = new DOMParser().parseFromString(`<div id="__root">${src}</div>`, 'text/html');
+  const root = doc.getElementById('__root');
+  if (!root) return null;
+  // Only treat this as section markup if it actually contains agenda blocks;
+  // otherwise let the caller fall back to Smarty/plain-HTML handling.
+  if (!root.querySelector('.agenda-section, .agenda-header-block, .agenda-block')) return null;
+  const out: Section[] = [];
+  Array.from(root.children).forEach((el) => {
+    const node = el as HTMLElement;
+    const id = `sec-p${++parseCounter}`;
+    const newPage = /page-break-before\s*:\s*always/i.test(node.getAttribute('style') || '');
+    if (node.classList.contains('agenda-section')) {
+      const titleEl = node.querySelector('.agenda-section-title');
+      const bodyEl = node.querySelector('.agenda-section-body');
+      let title = (titleEl?.textContent || '').trim();
+      // Strip the auto-letter prefix ("A.  ") so it isn't baked into the title.
+      const numbered = /^[A-Z]\.\s/.test(title);
+      if (numbered) title = title.replace(/^[A-Z]\.\s+/, '');
+      out.push({ id, kind: 'section', title, body: (bodyEl?.innerHTML || '').trim(), numbered, newPage });
+    } else if (node.classList.contains('agenda-header-block') || node.classList.contains('agenda-block')) {
+      out.push({ id, kind: 'header', title: '', body: node.innerHTML.trim(), numbered: false, running: node.classList.contains('agenda-running-header'), newPage });
+    } else {
+      // Stray content the user added outside a section wrapper — keep it as a
+      // raw header block so nothing typed in the HTML editor is lost.
+      out.push({ id, kind: 'header', title: '', body: node.outerHTML, numbered: false, running: false, newPage });
+    }
+  });
+  return out.length ? out : null;
+}
+
 // The preview iframe hosts a standalone document, so it can't inherit the app's
 // `dark` class. In BOTH themes the agenda renders as white "pages" (it is a
 // printable document) floating on a desk-colored canvas — light gray desk in
@@ -459,14 +496,29 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
   let collectedCss = '';
   let letter = 0;
 
-  // The running header (meeting name + date, orange, top-left of every page).
-  // Uses a running-header block if the user added/edited one, else the default.
-  const runningBlock = sections.find(s => s.kind === 'header' && s.running);
-  const rh = renderHeaderBlock((runningBlock && runningBlock.body) || DEFAULT_RUNNING_HEADER, templateName);
-  if (rh.css) collectedCss += rh.css + '\n';
+  // Running header/footer blocks repeat on every page. More than one is supported
+  // (a typical agenda has BOTH a running header and a running footer): a running
+  // block positioned before the first non-running block repeats at the TOP; one
+  // positioned after content repeats at the BOTTOM. Every added block must be
+  // accounted for — the old single-slot `.find()` silently dropped extras.
+  const runningBlocks = sections.filter(s => s.kind === 'header' && !!s.running);
+  const firstContentIdx = sections.findIndex(s => !(s.kind === 'header' && s.running));
+  const runningHeaders = runningBlocks.filter(s => firstContentIdx === -1 || sections.indexOf(s) < firstContentIdx);
+  const runningFooters = runningBlocks.filter(s => firstContentIdx !== -1 && sections.indexOf(s) > firstContentIdx);
+  const renderRunning = (blocks: Section[]): string =>
+    blocks.map(s => {
+      const r = renderHeaderBlock(s.body || '', templateName);
+      if (r.css) collectedCss += r.css + '\n';
+      return `<div class="agenda-running-header">${r.body}</div>`;
+    }).join('');
+  // Fall back to the default running header only when the user configured none.
+  const rhBody = runningHeaders.length
+    ? renderRunning(runningHeaders)
+    : `<div class="agenda-running-header">${renderHeaderBlock(DEFAULT_RUNNING_HEADER, templateName).body}</div>`;
+  const rfBody = renderRunning(runningFooters);
 
   const flowParts = sections
-    .filter(s => s !== runningBlock) // rendered per-page by the paginator, not inline
+    .filter(s => !runningBlocks.includes(s)) // repeated per-page, not inline
     .map(s => {
       if (s.kind === 'header') {
         // Header/footer block (logo, names, certification, etc.) flows in order.
@@ -483,7 +535,7 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
 </div>`;
     });
 
-  const hasHeaderBlock = sections.some(s => s.kind === 'header' && s !== runningBlock);
+  const hasHeaderBlock = sections.some(s => s.kind === 'header' && !runningBlocks.includes(s));
   const srcHtml = (hasHeaderBlock ? '' : `<div class="agenda-block">${DEFAULT_LOGO_HEADER}</div>`) + flowParts.join('\n');
 
   return `<html><head><style>
@@ -501,6 +553,10 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
     .agenda-page-body > .agenda-flow-body{margin-bottom:8px;}
     .agenda-page-body > .agenda-section-title{margin-top:4px;}
     .agenda-running-header{color:#fc6520;font-weight:bold;text-align:left;font-size:12px;line-height:1.3;margin-bottom:16px;}
+    /* Running footer(s) pinned to the bottom of every page, above the page number. */
+    .agenda-page-footer{position:absolute;left:54px;right:54px;bottom:34px;}
+    .agenda-page-footer .agenda-running-header{margin-bottom:6px;}
+    .agenda-page-footer .agenda-running-header:last-child{margin-bottom:0;}
     .agenda-page-num{position:absolute;bottom:18px;right:26px;font-size:10px;color:#94a3b8;font-family:Arial,sans-serif;}
     @media print {
       .agenda-page{box-shadow:none;border-radius:0;height:auto;width:auto;max-width:none;margin:0;padding:0.4in 0;overflow:visible;page-break-before:always;}
@@ -510,7 +566,8 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
     }
     ${collectedCss}
   </style></head><body data-paged="1">
-  <template id="rh-tpl"><div class="agenda-running-header">${rh.body}</div></template>
+  <template id="rh-tpl"><div class="agenda-rh-zone">${rhBody}</div></template>
+  <template id="rf-tpl">${rfBody}</template>
   <div id="src" style="position:absolute;left:-99999px;top:0;width:732px;">${srcHtml}</div>
   <div id="pages"></div>
   <script>
@@ -519,6 +576,8 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
     var srcEl = document.getElementById('src');
     var pagesEl = document.getElementById('pages');
     var rhTpl = document.getElementById('rh-tpl');
+    var rfTpl = document.getElementById('rf-tpl');
+    var hasFooter = rfTpl && rfTpl.content && rfTpl.content.childElementCount > 0;
 
     function newPage() {
       var p = document.createElement('div');
@@ -527,6 +586,12 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
       var b = document.createElement('div');
       b.className = 'agenda-page-body';
       p.appendChild(b);
+      if (hasFooter) {
+        var f = document.createElement('div');
+        f.className = 'agenda-page-footer';
+        f.appendChild(document.importNode(rfTpl.content, true));
+        p.appendChild(f);
+      }
       var num = document.createElement('div');
       num.className = 'agenda-page-num';
       p.appendChild(num);
@@ -570,8 +635,12 @@ function sectionsPreviewDoc(sections: Section[], templateName?: string): string 
     });
 
     var body = newPage();
-    var rhH = pagesEl.querySelector('.agenda-running-header').offsetHeight + 16;
-    var limit = PAGE_H - PAD_T - PAD_B - rhH;
+    var firstPage = pagesEl.querySelector('.agenda-page');
+    var rhZone = firstPage.querySelector('.agenda-rh-zone');
+    var rhH = (rhZone ? rhZone.offsetHeight : 0) + 16;
+    var footEl = firstPage.querySelector('.agenda-page-footer');
+    var footH = footEl ? footEl.offsetHeight + 16 : 0;
+    var limit = PAGE_H - PAD_T - PAD_B - rhH - footH;
 
     blocks.forEach(function (blk) {
       if (blk.getAttribute && blk.getAttribute('data-newpage') === '1' && body.childElementCount > 0) {
@@ -622,6 +691,10 @@ export const TemplatesView: React.FC = () => {
   const [saving, setSaving] = useState(false);
 
   const [form] = Form.useForm();
+  // Template name mirrored into state so the preview header updates live WITHOUT
+  // Form.useWatch — which warns ("useForm not connected") whenever the
+  // conditionally-rendered <Form> isn't mounted (e.g. the template list view).
+  const [templateName, setTemplateName] = useState('');
   const [newFields, setNewFields] = useState<string[]>(['Subject', 'Recommendation', 'Fiscal Impact']);
   const [fieldInput, setFieldInput] = useState('');
   const [layoutType, setLayoutType] = useState<'fields' | 'html' | 'sections'>('fields');
@@ -647,16 +720,35 @@ export const TemplatesView: React.FC = () => {
 
   const addSection = () => {
     const id = `sec-${++sectionCounter.current}`;
-    setSections(prev => [...prev, { id, kind: 'section', title: '', body: '', numbered: true }]);
+    setSections(prev => {
+      const next: Section[] = [...prev, { id, kind: 'section', title: '', body: '', numbered: true }];
+      latestSectionsRef.current = next;
+      return next;
+    });
     setExpandedKeys(prev => [...prev, id]);
   };
   const addHeaderSection = () => {
     const id = `sec-${++sectionCounter.current}`;
-    setSections(prev => [...prev, { id, kind: 'header', title: 'Running header', body: DEFAULT_RUNNING_HEADER, numbered: false, running: true }]);
+    setSections(prev => {
+      const next: Section[] = [...prev, { id, kind: 'header', title: 'Running header', body: DEFAULT_RUNNING_HEADER, numbered: false, running: true }];
+      latestSectionsRef.current = next;
+      return next;
+    });
     setExpandedKeys(prev => [...prev, id]);
   };
+  const removeSection = (id: string) => {
+    setSections(prev => {
+      const next = prev.filter(s => s.id !== id);
+      latestSectionsRef.current = next;
+      return next;
+    });
+    setExpandedKeys(prev => prev.filter(k => k !== id));
+  };
+
   const loadAdelantoDefault = () => {
-    setSections(ADELANTO_DEFAULT_SECTIONS.map(s => ({ ...s, id: `sec-${++sectionCounter.current}` })));
+    const next = ADELANTO_DEFAULT_SECTIONS.map(s => ({ ...s, id: `sec-${++sectionCounter.current}` }));
+    setSections(next);
+    latestSectionsRef.current = next;
     setExpandedKeys([]);
   };
   const reorderSections = (from: number, to: number) =>
@@ -665,6 +757,7 @@ export const TemplatesView: React.FC = () => {
       const copy = [...prev];
       const [moved] = copy.splice(from, 1);
       copy.splice(to, 0, moved);
+      latestSectionsRef.current = copy;
       return copy;
     });
 
@@ -673,13 +766,30 @@ export const TemplatesView: React.FC = () => {
   // Sections, keep the HTML view in sync with what was built.
   const changeLayoutMode = (next: 'fields' | 'html' | 'sections') => {
     if (next === 'sections') {
-      if (sections.length === 0 && htmlLayout.trim() && !htmlToSections(htmlLayout)) {
+      if (layoutType === 'html') {
+        // Leaving Custom HTML for Sections: the (possibly edited) htmlLayout is the
+        // source of truth. Re-derive the sections from the *actual* markup so edits
+        // made in Custom HTML flow back into Agenda Sections instead of being lost.
+        const parsed = parseSectionMarkup(htmlLayout);
+        if (parsed && parsed.length) {
+          setSections(parsed);
+          setExpandedKeys([]);
+        } else if (htmlLayout.trim()) {
+          // No agenda markup (e.g. hand-written custom HTML / the Visual editor
+          // flattened the structure). Keep the content as one block so it persists.
+          const id = `sec-${++sectionCounter.current}`;
+          setSections([{ id, kind: 'header', title: 'Imported HTML', body: htmlLayout, numbered: false, running: false }]);
+          setExpandedKeys([id]);
+        }
+      } else if (sections.length === 0 && htmlLayout.trim() && !parseSectionMarkup(htmlLayout)) {
         const id = `sec-${++sectionCounter.current}`;
         setSections([{ id, kind: 'header', title: 'Imported HTML', body: htmlLayout, numbered: false, running: false }]);
         setExpandedKeys([id]);
       }
     } else if (next === 'html' && sections.length > 0) {
-      setHtmlLayout(sectionsToHtml(sections));
+      // Show clean, editable markup — no frozen base64 snapshot that would later
+      // override the user's edits. The section model is rebuilt from this markup.
+      setHtmlLayout(sectionsRenderBody(sections));
     }
     setLayoutType(next);
   };
@@ -702,22 +812,27 @@ export const TemplatesView: React.FC = () => {
       latestSectionsRef.current = next; // Sync update for save handler
       return next;
     });
-  const removeSection = (id: string) => {
-    setSections(prev => prev.filter(s => s.id !== id));
-    setExpandedKeys(prev => prev.filter(k => k !== id));
-  };
+
   const allExpanded = sections.length > 0 && expandedKeys.length === sections.length;
   const toggleExpandAll = () => setExpandedKeys(allExpanded ? [] : sections.map(s => s.id));
-  const [htmlEditMode, setHtmlEditMode] = useState<'visual' | 'html' | 'preview'>('visual');
+  const [htmlEditMode, setHtmlEditMode] = useState<'visual' | 'html'>('visual');
   const [previewFullscreen, setPreviewFullscreen] = useState(false);
-
-  // Watch the form name so the preview header updates dynamically
-  const templateNameField = Form.useWatch('name', form);
 
   const htmlPreview = useMemo(() => {
     let doc: string;
     if (layoutType === 'sections') {
-      doc = sectionsPreviewDoc(sections, templateNameField);
+      doc = sectionsPreviewDoc(sections, templateName);
+    } else if (layoutType === 'fields') {
+      // Block Fields: preview a mock agenda showing each configured content block
+      // as a heading the agenda creator will fill in.
+      const title = templateName || '{Agenda Title}';
+      const blocks = newFields.length
+        ? newFields.map(f =>
+            `<h2 style="color:#fc6520;border-bottom:1px solid #e2e8f0;padding-bottom:4px;margin:18px 0 6px;">${escapeHtml(f)}</h2>` +
+            `<p style="color:#94a3b8;font-style:italic;margin:0;">Content for &quot;${escapeHtml(f)}&quot; is completed by the agenda creator.</p>`
+          ).join('')
+        : '<p style="color:#94a3b8;font-style:italic;">No content blocks yet — add blocks above and they will appear here.</p>';
+      doc = `<!doctype html><html><head><meta charset="utf-8"><style>${DEFAULT_PREVIEW_CSS}</style></head><body>${DEFAULT_LOGO_HEADER}<h1 style="font-size:20pt;color:#0f172a;margin:4px 0;">${escapeHtml(title)}</h1>${blocks}</body></html>`;
     } else if (!htmlLayout) {
       doc = `
         <html>
@@ -728,14 +843,15 @@ export const TemplatesView: React.FC = () => {
         </html>
       `;
     } else {
-      // A section-built layout stores its sections as a base64 <!--SECTIONS:-->
-      // block inside the HTML. Render those through the same paginated preview the
-      // Sections tab uses, so the Custom HTML preview matches it exactly. Only
-      // genuinely hand-written HTML (no sections block) falls back to Smarty.
-      const parsedSections = htmlToSections(htmlLayout);
+      // Render the *current* agenda markup through the same paginated preview the
+      // Sections tab uses, so the Custom HTML preview matches it exactly AND
+      // reflects live edits (parseSectionMarkup reads the actual HTML, not a frozen
+      // snapshot). Only genuinely hand-written HTML (no agenda markup) falls back.
+      const parsedSections = parseSectionMarkup(htmlLayout);
       if (parsedSections && parsedSections.length) {
-        doc = sectionsPreviewDoc(parsedSections);
-      } else {
+        doc = sectionsPreviewDoc(parsedSections, templateName);
+      } else if (/\{if\s|\{\$|\{else\}|\{\/if\}/.test(htmlLayout)) {
+        // Smarty-style template → compile it against the mock agenda.
         try {
           doc = parseSmartyHtml(htmlLayout, mockAgenda);
         } catch (e) {
@@ -747,10 +863,16 @@ export const TemplatesView: React.FC = () => {
         </html>
       `;
         }
+      } else {
+        // Plain custom HTML (no Smarty logic): render exactly what was written so
+        // the preview reflects the actual markup instead of a generic fallback.
+        doc = /<body[\s>]/i.test(htmlLayout)
+          ? htmlLayout
+          : `<!doctype html><html><head><meta charset="utf-8"><style>${DEFAULT_PREVIEW_CSS}</style></head><body>${htmlLayout}</body></html>`;
       }
     }
     return withPreviewCanvas(doc, theme);
-  }, [htmlLayout, layoutType, sections, theme]);
+  }, [htmlLayout, layoutType, sections, theme, templateName, newFields]);
 
   const addField = () => {
     if (fieldInput && !newFields.includes(fieldInput)) {
@@ -778,6 +900,7 @@ export const TemplatesView: React.FC = () => {
     if (!isEditing) return;
     setHtmlEditMode('visual');
     if (editingTpl) {
+      setTemplateName(editingTpl.name || '');
       form.setFieldsValue({
         name: editingTpl.name,
         description: editingTpl.description,
@@ -796,6 +919,7 @@ export const TemplatesView: React.FC = () => {
         setHtmlLayout(editingTpl.html_layout || '');
       }
     } else {
+      setTemplateName('');
       form.resetFields();
       setLayoutType('fields');
       setHtmlLayout('');
@@ -809,7 +933,11 @@ export const TemplatesView: React.FC = () => {
     // Use the ref to completely bypass React state batching and closure staleness.
     // This ensures any final keystroke made right before clicking save is captured.
     const finalLayout =
-      layoutType === 'html' ? htmlLayout
+      layoutType === 'html'
+        // If the Custom HTML is still recognisable agenda markup, persist it with a
+        // fresh SECTIONS snapshot so it reloads as a section-built template WITH the
+        // edits. Otherwise save the raw HTML as-is (genuinely custom template).
+        ? (() => { const p = parseSectionMarkup(htmlLayout); return p && p.length ? sectionsToHtml(p) : htmlLayout; })()
       : layoutType === 'sections' ? sectionsToHtml(latestSectionsRef.current)
       : null;
     try {
@@ -961,7 +1089,12 @@ export const TemplatesView: React.FC = () => {
               className="shadow-sm"
               extra={<Button type="primary" ghost icon={<FullscreenOutlined />} onClick={() => setPreviewFullscreen(true)}>Preview</Button>}
             >
-              <Form form={form} layout="vertical" onFinish={handleSaveTemplate}>
+              <Form
+                form={form}
+                layout="vertical"
+                onFinish={handleSaveTemplate}
+                onValuesChange={(changed) => { if ('name' in changed) setTemplateName(changed.name || ''); }}
+              >
                 <Form.Item name="name" label="Template Name" rules={[{ required: true, message: 'Please enter template name' }]}>
                   <Input placeholder="e.g. Municipal Zoning Ordinance" />
                 </Form.Item>
@@ -992,11 +1125,11 @@ export const TemplatesView: React.FC = () => {
                   </Radio.Group>
                 </Form.Item>
 
-                {layoutType !== 'sections' && (
+                {layoutType === 'fields' && (
                   <>
                     <Divider titlePlacement="left">Dynamic Content Blocks</Divider>
                     <div className="space-y-4">
-                      <p className="text-slate-500 dark:text-slate-400 text-sm">Add required metadata fields and rich text blocks creators must complete for this template.</p>
+                      <p className="text-slate-500 dark:text-slate-400 text-sm">Add the required metadata fields and rich text blocks that creators must complete for this template.</p>
                       <div className="flex gap-2">
                         <Input
                           placeholder="Add Block Title (e.g. Legal Authority, Environmental Impact)"
@@ -1082,8 +1215,6 @@ export const TemplatesView: React.FC = () => {
                                       : !s.numbered && <Tag className="!text-[10px]" color="default">unlettered</Tag>}
                                   </button>
                                   <span className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-                                    <Button size="small" type="text" icon={<ArrowUpOutlined />} disabled={i === 0} onClick={() => reorderSections(i, i - 1)} />
-                                    <Button size="small" type="text" icon={<ArrowDownOutlined />} disabled={i === sections.length - 1} onClick={() => reorderSections(i, i + 1)} />
                                     <Popconfirm title="Delete this section?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => removeSection(s.id)}>
                                       <Button size="small" type="text" danger icon={<DeleteOutlined />} />
                                     </Popconfirm>
@@ -1122,7 +1253,10 @@ export const TemplatesView: React.FC = () => {
                                           <label className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 block mb-1">Section Heading</label>
                                           <Input
                                             value={s.title}
-                                            onChange={(e) => updateSection(s.id, { title: e.target.value })}
+                                            // Section headings are shown in ALL CAPS everywhere (the section list and
+                                            // the rendered PDF), so store them uppercase for a consistent style —
+                                            // new headings then match the built-in ones (RULES OF DECORUM, etc.).
+                                            onChange={(e) => updateSection(s.id, { title: e.target.value.toUpperCase() })}
                                             placeholder="e.g. CALL TO ORDER — REGULAR MEETING"
                                           />
                                         </div>
@@ -1136,7 +1270,7 @@ export const TemplatesView: React.FC = () => {
                                           />
                                         </div>
                                         <Checkbox checked={s.numbered} onChange={(e) => updateSection(s.id, { numbered: e.target.checked })}>
-                                          Numbered — auto-letter this section in sequence (A, B, C…)
+                                          Automatically assign sequential section identifiers based on the selected numbering style.
                                         </Checkbox>
                                         <div>
                                           <Checkbox checked={!!s.newPage} onChange={(e) => updateSection(s.id, { newPage: e.target.checked })}>
@@ -1164,23 +1298,22 @@ export const TemplatesView: React.FC = () => {
                 {layoutType === 'html' && (
                   <>
                     <Divider titlePlacement="left">Custom Layout — edit visually or in HTML</Divider>
+                    <p className="text-slate-500 dark:text-slate-400 text-sm">
+                      Build the whole agenda layout yourself. Use the <b>Visual</b> tab to type and format like a document, the <b>HTML</b> tab for the raw code (tables, placeholders, and styling), and <b>Preview</b> to see the finished page — best when you need precise control over the exact look.
+                    </p>
                     <div className="space-y-3">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <Space size={6} wrap>
-                          <Segmented
-                            size="small"
-                            value={htmlEditMode}
-                            onChange={(v) => setHtmlEditMode(v as 'visual' | 'html' | 'preview')}
-                            options={[
-                              { label: 'Visual', value: 'visual' },
-                              { label: 'HTML', value: 'html' },
-                              { label: 'Preview', value: 'preview' },
-                            ]}
-                          />
-                          <Button size="small" icon={<FullscreenOutlined />} onClick={() => setPreviewFullscreen(true)}>
-                            Full screen
-                          </Button>
-                        </Space>
+                        <Segmented
+                          size="small"
+                          value={htmlEditMode}
+                          onChange={(v) => setHtmlEditMode(v as 'visual' | 'html')}
+                          options={[
+                            { label: 'Visual', value: 'visual' },
+                            { label: 'HTML', value: 'html' },
+                          ]}
+                        />
+                        {/* Preview is via the single "Preview" button in the card header
+                            (top-right), consistent with the other layout modes. */}
                       </div>
 
                       {htmlEditMode === 'visual' && (() => {
@@ -1193,7 +1326,7 @@ export const TemplatesView: React.FC = () => {
                                 type="warning"
                                 showIcon
                                 className="text-xs"
-                                title="This layout uses tables or Smarty logic that the visual editor can't fully preserve. Edit those parts in the HTML tab."
+                                title="This layout has advanced formatting (like tables) that the Visual editor may not keep exactly. To edit those parts safely, switch to the HTML tab."
                               />
                             )}
                             <RichTextEditor
@@ -1234,16 +1367,6 @@ export const TemplatesView: React.FC = () => {
                         </>
                       )}
 
-                      {htmlEditMode === 'preview' && (
-                        <div className="w-full h-[460px] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-slate-900 shadow-inner">
-                          <iframe
-                            key={htmlPreview.length}
-                            title="Template Preview"
-                            srcDoc={htmlPreview}
-                            className="w-full h-full border-none"
-                          />
-                        </div>
-                      )}
                     </div>
                   </>
                 )}

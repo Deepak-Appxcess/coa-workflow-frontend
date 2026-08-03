@@ -1297,14 +1297,13 @@ export const AgendaView: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center gap-2 lg:shrink-0">
             <div className="overflow-x-auto">
               <Segmented
-                block
                 className="min-w-max"
                 value={viewMode === 'create' ? 'board' : viewMode}
                 onChange={(v) => setViewMode(v as 'board' | 'list' | 'calendar')}
                 options={[
-                  { value: 'board', label: 'Pipeline Board', icon: <AppstoreOutlined /> },
-                  { value: 'list', label: 'Search Table', icon: <UnorderedListOutlined /> },
-                  { value: 'calendar', label: 'Calendar', icon: <CalendarOutlined /> },
+                  { value: 'board', label: <span title="Pipeline Board">Pipeline Board</span>, icon: <AppstoreOutlined /> },
+                  { value: 'list', label: <span title="Search Table">Search Table</span>, icon: <UnorderedListOutlined /> },
+                  { value: 'calendar', label: <span title="Calendar">Calendar</span>, icon: <CalendarOutlined /> },
                 ]}
               />
             </div>

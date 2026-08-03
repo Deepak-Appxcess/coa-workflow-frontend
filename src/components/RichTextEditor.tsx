@@ -113,7 +113,7 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, css }) => {
     const freshExtensions = [
       StarterKit.configure({ link: { openOnClick: false, autolink: false } }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Underline,
+      Underline.configure({}),
     ];
     const freshEditorProps = {
       attributes: {
@@ -135,22 +135,33 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, css }) => {
     lastEmittedRef.current = e.getHTML();
 
     let toolbarRenderQueued = false;
+    let rafId: number | null = null;
+    let disposed = false;
 
     const handleTransaction = ({ transaction }: { transaction: any }) => {
-      if (!toolbarRenderQueued) {
+      // Refresh the toolbar ONLY on real doc/selection changes. Pure view/meta
+      // transactions (docChanged=false, selectionSet=false) — which the toolbar
+      // forceUpdate re-render can itself provoke — must NOT queue another render,
+      // or the two feed each other into a "Maximum update depth" loop.
+      if ((transaction.docChanged || transaction.selectionSet) && !toolbarRenderQueued) {
         toolbarRenderQueued = true;
-        requestAnimationFrame(() => {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
           toolbarRenderQueued = false;
-          forceUpdate();
+          if (!disposed) forceUpdate();
         });
       }
 
       if (!transaction.docChanged) return;
-      
+
       const newHtml = e.getHTML();
       if (newHtml !== lastEmittedRef.current) {
         lastEmittedRef.current = newHtml;
-        onChangeRef.current(newHtml);
+        // Defer React state updates to avoid "Maximum update depth exceeded"
+        // if Tiptap emits transactions synchronously during React's render phase.
+        setTimeout(() => {
+          if (!disposed) onChangeRef.current(newHtml);
+        }, 0);
       }
     };
 
@@ -158,6 +169,8 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, css }) => {
     setEditor(e);
 
     return () => {
+      disposed = true;
+      if (rafId != null) cancelAnimationFrame(rafId);
       e.off('transaction', handleTransaction);
       e.destroy();
     };
@@ -256,7 +269,25 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, css }) => {
         </Space>
       </div>
 
-      {css && <style>{scopeCss(css, '.tpl-visual-surface')}</style>}
+      {css && (
+        // The template CSS is written for white paper (dark text). Force the
+        // editing surface to a white "page" so the content stays readable in the
+        // app's dark theme. Also restore block-level formatting (headings, lists,
+        // links, blockquote) that Tailwind's Preflight reset strips — otherwise
+        // those toolbar actions have no visible effect inside the editor even
+        // though they show in the preview. The template's own styles layer on top.
+        <style>{`.tpl-visual-surface{background:#ffffff;color:#222;}
+.tpl-visual-surface h1{font-size:2em;font-weight:700;margin:.67em 0;line-height:1.2;}
+.tpl-visual-surface h2{font-size:1.5em;font-weight:700;margin:.75em 0;line-height:1.25;}
+.tpl-visual-surface h3{font-size:1.17em;font-weight:700;margin:.83em 0;line-height:1.3;}
+.tpl-visual-surface p{margin:.4em 0;}
+.tpl-visual-surface ul{list-style:disc;margin:.5em 0;padding-left:1.6em;}
+.tpl-visual-surface ol{list-style:decimal;margin:.5em 0;padding-left:1.6em;}
+.tpl-visual-surface li{margin:.2em 0;}
+.tpl-visual-surface a{color:#0b57d0;text-decoration:underline;}
+.tpl-visual-surface blockquote{border-left:3px solid #cbd5e1;padding-left:1em;margin:.5em 0;color:#475569;}
+${scopeCss(css, '.tpl-visual-surface')}`}</style>
+      )}
 
       {/*
         Plain div — no @tiptap/react children.
@@ -264,7 +295,7 @@ export const RichTextEditor: React.FC<Props> = ({ value, onChange, css }) => {
         React never renders children into this div, so it never
         interferes with the manually-mounted ProseMirror DOM.
       */}
-      <div ref={containerRef} className="max-h-[460px] overflow-y-auto bg-white dark:bg-slate-900" />
+      <div ref={containerRef} className={`max-h-[460px] overflow-y-auto ${css ? 'bg-white' : 'bg-white dark:bg-slate-900'}`} />
     </div>
   );
 };

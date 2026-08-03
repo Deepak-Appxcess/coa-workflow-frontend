@@ -431,7 +431,9 @@ export const MergeView: React.FC = () => {
               </Card>
 
               {current && (
-                <ScheduleManager targetType="Merge" targetId={current.id} actions={['Advance Stage', 'Publish', 'Reminder']} />
+                <div className="mt-4">
+                  <ScheduleManager targetType="Merge" targetId={current.id} actions={['Publish', 'Reminder']} />
+                </div>
               )}
             </div>
           </Col>

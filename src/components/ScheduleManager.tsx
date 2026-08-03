@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Card, DatePicker, Select, Input, Button, Tag, Popconfirm, List, App } from 'antd';
+import { Card, DatePicker, Select, Input, Button, Tag, Popconfirm, App } from 'antd';
 import { ClockCircleOutlined } from '@ant-design/icons';
 import type { Dayjs } from 'dayjs';
 import {
@@ -29,7 +29,7 @@ const statusColor = (s: ScheduleStatusType): string => {
 export const ScheduleManager: React.FC<Props> = ({
   targetType,
   targetId,
-  actions = ['Advance Stage', 'Publish', 'Reminder'],
+  actions = ['Publish', 'Reminder'],
 }) => {
   const { message } = App.useApp();
   const [items, setItems] = useState<ApiSchedule[]>([]);
@@ -127,28 +127,10 @@ export const ScheduleManager: React.FC<Props> = ({
       </div>
 
       {items.length > 0 && (
-        <List
-          className="mt-3"
-          size="small"
-          dataSource={items}
-          renderItem={(it) => (
-            <List.Item
-              actions={
-                it.status === 'Pending'
-                  ? [
-                      <Popconfirm
-                        key="cancel"
-                        title="Cancel this scheduled action?"
-                        okText="Cancel it"
-                        onConfirm={() => cancel(it.id)}
-                      >
-                        <Button type="link" size="small" danger className="px-0 text-xs">Cancel</Button>
-                      </Popconfirm>,
-                    ]
-                  : []
-              }
-            >
-              <div className="text-xs">
+        <ul className="mt-3 rounded-lg border border-slate-100 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+          {items.map((it) => (
+            <li key={it.id} className="flex items-start justify-between gap-3 px-3 py-2">
+              <div className="text-xs min-w-0">
                 <div className="font-semibold text-slate-700 dark:text-slate-300">
                   {it.action} <Tag color={statusColor(it.status)} className="m-0">{it.status}</Tag>
                 </div>
@@ -158,9 +140,18 @@ export const ScheduleManager: React.FC<Props> = ({
                 {it.note && <div className="text-[11px] italic text-slate-500 dark:text-slate-400">&quot;{it.note}&quot;</div>}
                 {it.error && <div className="text-[11px] text-rose-500">{it.error}</div>}
               </div>
-            </List.Item>
-          )}
-        />
+              {it.status === 'Pending' && (
+                <Popconfirm
+                  title="Cancel this scheduled action?"
+                  okText="Cancel it"
+                  onConfirm={() => cancel(it.id)}
+                >
+                  <Button type="link" size="small" danger className="px-0 text-xs shrink-0">Cancel</Button>
+                </Popconfirm>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
     </Card>
   );

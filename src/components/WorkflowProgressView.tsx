@@ -860,7 +860,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
         const m = actionMeta(h.action);
         return {
           color: m.color,
-          dot: m.icon,
+          icon: m.icon,
           content: (
             <div className="pb-1">
               <div className="flex items-center justify-between gap-3">
@@ -875,7 +875,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
       }),
       ...sched.map(s => ({
         color: s.status === 'Done' ? 'green' : s.status === 'Failed' ? 'red' : s.status === 'Cancelled' ? 'gray' : 'blue',
-        dot: <ClockCircleOutlined />,
+        icon: <ClockCircleOutlined />,
         content: (
           <div className="pb-1">
             <div className="flex items-center justify-between gap-3">
@@ -1087,8 +1087,23 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
       })()}
 
       {progressView === 'calendar' && (
-        <Card variant="borderless" className="flex-1 overflow-auto shadow-inner bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl">
-          <div className="flex flex-wrap items-center gap-4 px-2 pb-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <Card variant="borderless" className="agenda-cal flex-1 overflow-auto shadow-inner bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl">
+          <style>{`
+            .agenda-cal .ant-picker-calendar-date { border-radius: 8px; transition: background .15s ease, border-color .15s ease; }
+            .agenda-cal .ant-picker-cell-in-view .ant-picker-calendar-date:hover { background: rgba(99,102,241,.06); }
+            .agenda-cal .ant-picker-calendar-date-value { font-weight: 500; }
+            .agenda-cal .ant-picker-calendar-date-today { border-top-color: #6366f1 !important; background: rgba(99,102,241,.05); }
+            .agenda-cal .ant-picker-calendar-date-today .ant-picker-calendar-date-value { color: #6366f1; font-weight: 700; }
+            .agenda-cal .ant-picker-cell-selected .ant-picker-calendar-date { background: rgba(99,102,241,.12) !important; border-top-color: #6366f1 !important; }
+            .agenda-cal .ant-picker-cell-selected .ant-picker-calendar-date-value { color: #4f46e5 !important; font-weight: 700; }
+            .agenda-cal .ant-picker-cell:not(.ant-picker-cell-in-view) .ant-picker-calendar-date-value { color: #cbd5e1; }
+            .agenda-cal .ant-picker-calendar-header { padding: 4px 6px 14px; gap: 8px; }
+            .dark .agenda-cal .ant-picker-cell-in-view .ant-picker-calendar-date:hover { background: rgba(129,140,248,.12); }
+            .dark .agenda-cal .ant-picker-calendar-date-today { background: rgba(129,140,248,.08); }
+            .dark .agenda-cal .ant-picker-cell-selected .ant-picker-calendar-date { background: rgba(129,140,248,.18) !important; }
+            .dark .agenda-cal .ant-picker-cell:not(.ant-picker-cell-in-view) .ant-picker-calendar-date-value { color: #475569; }
+          `}</style>
+          <div className="inline-flex flex-wrap items-center gap-4 px-3 py-1.5 mb-3 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700 rounded-lg">
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-indigo-500" /> Meeting date (dot colored by status)</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full border-2 border-sky-400" /> Created date</span>
           </div>
@@ -1115,14 +1130,15 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
                     >
                       <button
                         onClick={() => setSelectedAgenda(e.item)}
-                        className="flex items-center gap-1 text-left w-full rounded px-1 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        className="flex items-center gap-1.5 text-left w-full rounded-md px-1.5 py-[3px] bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                        style={{ borderLeft: `3px solid ${e.kind === 'meeting' ? (STATUS_DOT[e.item.status] || '#94a3b8') : '#38bdf8'}` }}
                       >
                         {e.kind === 'meeting' ? (
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: STATUS_DOT[e.item.status] || '#94a3b8' }} />
+                          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: STATUS_DOT[e.item.status] || '#94a3b8' }} />
                         ) : (
-                          <span className="w-2 h-2 rounded-full shrink-0 border-2 border-sky-400 bg-transparent" title="Created date" />
+                          <span className="w-1.5 h-1.5 rounded-full shrink-0 border border-sky-400 bg-transparent" title="Created date" />
                         )}
-                        <span className="text-[10px] truncate text-slate-600 dark:text-slate-300">{e.item.title}</span>
+                        <span className="text-[10px] font-medium truncate text-slate-700 dark:text-slate-200">{e.item.title}</span>
                       </button>
                     </Popover>
                   ))}
@@ -1206,7 +1222,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
         title={<span className="font-bold">Merge agendas at “{mergeStageLabel}”</span>}
         open={!!mergeTrips}
         onCancel={() => (merging ? null : setMergeTrips(null))}
-        maskClosable={!merging}
+        mask={{ closable: !merging }}
         footer={[
           <Button key="cancel" onClick={() => setMergeTrips(null)} disabled={merging}>Cancel</Button>,
           <Button key="draft" onClick={() => runMerge(false)} loading={merging}>Merge only</Button>,
