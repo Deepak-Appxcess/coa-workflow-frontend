@@ -1,13 +1,25 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Card, Table, Tag, Select, Input, Button, Row, Col, App } from 'antd';
+import { Card, Tag, Select, Input, Button, Row, Col, App } from 'antd';
+import { ResponsiveTable, CardField } from './ResponsiveTable';
 import { DownloadOutlined, CalendarOutlined, FilterOutlined, SearchOutlined } from '@ant-design/icons';
 import { useApp } from '../context/AppContext';
 import { agendaApi } from '../lib/services';
 import { auditEntryAdapter } from '../lib/adapters';
 import { AuditLogEntry } from '../data/mockData';
 import { ApiError } from '../lib/api';
+
+// Shared by the table column and the mobile card so an action reads the same
+// colour in both views.
+const actionColor = (action: string) =>
+  action === 'Approved' ? 'green'
+  : action === 'Published' ? 'geekblue'
+  : action === 'Rejected' ? 'red'
+  : action === 'Changes Requested' ? 'orange'
+  : action === 'Submitted' ? 'cyan'
+  : action === 'Advanced' ? 'blue'
+  : 'default';
 
 export const ReportsView: React.FC = () => {
   const { departments } = useApp();
@@ -126,16 +138,7 @@ export const ReportsView: React.FC = () => {
       dataIndex: 'action',
       key: 'action',
       width: 150,
-      render: (action: string) => {
-        let color = 'default';
-        if (action === 'Approved') color = 'green';
-        else if (action === 'Published') color = 'geekblue';
-        else if (action === 'Rejected') color = 'red';
-        else if (action === 'Changes Requested') color = 'orange';
-        else if (action === 'Submitted') color = 'cyan';
-        else if (action === 'Advanced') color = 'blue';
-        return <Tag color={color}>{action}</Tag>;
-      }
+      render: (action: string) => <Tag color={actionColor(action)}>{action}</Tag>
     },
     {
       title: 'Feedback Comment',
@@ -224,13 +227,38 @@ export const ReportsView: React.FC = () => {
       </Card>
 
       <Card variant="borderless" className="shadow-sm">
-        <Table
+        <ResponsiveTable<AuditLogEntry>
           columns={columns}
           dataSource={filteredHistory}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 15 }}
-          locale={{ emptyText: "No audit events matching criteria." }}
+          pageSize={15}
+          scrollX={1100}
+          emptyText="No audit events matching criteria."
+          renderCard={(e) => (
+            <>
+              {/* The decision and what it was about lead — on a phone those are
+                  what the reader scans for; the who/when detail follows. */}
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold text-xs text-slate-800 dark:text-slate-200 break-words min-w-0">
+                  {e.agendaTitle}
+                </span>
+                <Tag color={actionColor(e.action)} className="!mr-0 shrink-0">{e.action}</Tag>
+              </div>
+              <div className="mt-2 space-y-1">
+                <CardField label="When"><CalendarOutlined className="mr-1" />{e.date}</CardField>
+                <CardField label="By">
+                  {e.user}{e.role ? <span className="text-slate-400 dark:text-slate-500"> · {e.role}</span> : null}
+                </CardField>
+                {e.departmentName && <CardField label="Dept">{e.departmentName}</CardField>}
+              </div>
+              {e.comment && (
+                <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs italic text-slate-500 dark:text-slate-400 break-words">
+                  &ldquo;{e.comment}&rdquo;
+                </div>
+              )}
+            </>
+          )}
         />
       </Card>
     </div>

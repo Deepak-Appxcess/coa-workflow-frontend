@@ -4,7 +4,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Card,
   Button,
-  Table,
   Tag,
   Row,
   Col,
@@ -30,6 +29,7 @@ import {
   HolderOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
+import { ResponsiveTable, CardField } from './ResponsiveTable';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { useApp } from '../context/AppContext';
@@ -443,6 +443,16 @@ export const MergeView: React.FC = () => {
   }
 
   // ----------------------------------------------------------------- List
+  // One implementation of the row controls for the table and the mobile cards.
+  const mergeActions = (row: ApiMergeSummary) => (
+    <Space>
+      <Button type="link" className="!px-0" onClick={() => openMerge(row.id)}>Open</Button>
+      <Popconfirm title="Delete this merged agenda?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(row.id)}>
+        <Button type="text" danger icon={<DeleteOutlined />} title="Delete" />
+      </Popconfirm>
+    </Space>
+  );
+
   const columns = [
     { title: 'Title', dataIndex: 'title', key: 'title', render: (t: string) => <span className="font-semibold text-slate-800 dark:text-slate-200">{t}</span> },
     { title: 'Meeting Date', dataIndex: 'meeting_date', key: 'meeting_date', render: (d: string | null) => d || '—' },
@@ -455,14 +465,7 @@ export const MergeView: React.FC = () => {
     },
     {
       title: 'Actions', key: 'actions', width: 160,
-      render: (_: unknown, row: ApiMergeSummary) => (
-        <Space>
-          <Button type="link" onClick={() => openMerge(row.id)}>Open</Button>
-          <Popconfirm title="Delete this merged agenda?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(row.id)}>
-            <Button type="text" danger icon={<DeleteOutlined />} />
-          </Popconfirm>
-        </Space>
-      ),
+      render: (_: unknown, row: ApiMergeSummary) => mergeActions(row),
     },
   ];
 
@@ -477,7 +480,35 @@ export const MergeView: React.FC = () => {
       </div>
 
       <Card variant="borderless" className="shadow-sm">
-        <Table columns={columns} dataSource={merges} rowKey="id" loading={loadingList} pagination={{ pageSize: 10 }} />
+        <ResponsiveTable<ApiMergeSummary>
+          columns={columns}
+          dataSource={merges}
+          rowKey="id"
+          loading={loadingList}
+          pageSize={10}
+          scrollX={860}
+          emptyText="No merged agendas yet."
+          renderCard={(m) => (
+            <>
+              <div className="flex items-start justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200 break-words min-w-0">{m.title}</span>
+                <Tag color={statusColor(m.status)} className="!mr-0 shrink-0">{m.status}</Tag>
+              </div>
+              <div className="mt-2 space-y-1">
+                <CardField label="Meeting">{m.meeting_date || '—'}</CardField>
+                <CardField label="Agendas">{m.item_count}</CardField>
+              </div>
+              <div className="mt-1 -ml-1 flex flex-wrap items-center gap-x-1">
+                {mergeActions(m)}
+                {m.has_pdf && (
+                  <Button type="link" size="small" icon={<FilePdfOutlined />} onClick={() => downloadAuthedPdf(`/api/merge/${m.id}/pdf`)}>
+                    PDF
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+        />
       </Card>
     </div>
   );

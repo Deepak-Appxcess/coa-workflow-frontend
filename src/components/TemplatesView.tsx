@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useMemo } from 'react';
-import { Card, Table, Button, Space, Tag, Row, Col, Form, Input, Select, Radio, Divider, Popconfirm, App, Segmented, Modal, Alert, Checkbox } from 'antd';
+import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, Radio, Divider, Popconfirm, App, Segmented, Modal, Alert, Checkbox } from 'antd';
+import { ResponsiveTable, CardField } from './ResponsiveTable';
 import {
   PlusOutlined,
   UnorderedListOutlined,
@@ -1000,6 +1001,16 @@ export const TemplatesView: React.FC = () => {
     return `${t.fields.length} blocks`;
   };
 
+  // One implementation of the row controls for the table and its mobile cards.
+  const templateRowActions = (record: Template) => (
+    <Space>
+      <Button type="text" icon={<EditOutlined />} onClick={() => openEdit(record)} title="Edit" />
+      <Popconfirm title="Delete this template?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(record)}>
+        <Button type="text" danger icon={<DeleteOutlined />} title="Delete" />
+      </Popconfirm>
+    </Space>
+  );
+
   const tableColumns = [
     {
       title: 'Template Name',
@@ -1057,14 +1068,7 @@ export const TemplatesView: React.FC = () => {
         title: 'Actions',
         key: 'actions',
         width: 110,
-        render: (_: unknown, record: Template) => (
-          <Space>
-            <Button type="text" icon={<EditOutlined />} onClick={() => openEdit(record)} />
-            <Popconfirm title="Delete this template?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(record)}>
-              <Button type="text" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
-          </Space>
-        )
+        render: (_: unknown, record: Template) => templateRowActions(record)
       }
     ] : [])
   ];
@@ -1423,7 +1427,41 @@ export const TemplatesView: React.FC = () => {
 
       {viewMode === 'table' ? (
         <Card variant="borderless" className="shadow-sm">
-          <Table columns={tableColumns} dataSource={templates} rowKey="id" pagination={{ pageSize: 10 }} />
+          <ResponsiveTable<Template>
+            columns={tableColumns}
+            dataSource={templates}
+            rowKey="id"
+            pageSize={10}
+            scrollX={1000}
+            emptyText="No templates yet."
+            renderCard={(t) => (
+              <>
+                <div className="flex items-start gap-3">
+                  <FileTextOutlined className="text-indigo-500 text-lg shrink-0 mt-0.5" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 break-words">{t.name}</div>
+                    {t.description && (
+                      <div className="text-xs text-slate-500 dark:text-slate-400 break-words mt-0.5">{t.description}</div>
+                    )}
+                  </div>
+                  <Tag
+                    color={t.status === 'Active' ? 'green' : 'red'}
+                    className={`!mr-0 shrink-0 ${isAdmin ? 'cursor-pointer' : ''}`}
+                    onClick={() => isAdmin && toggleStatus(t)}
+                  >
+                    {t.status}
+                  </Tag>
+                </div>
+                <div className="mt-2 space-y-1">
+                  <CardField label="Dept">{t.departmentName}</CardField>
+                  <CardField label="Blocks">{t.fields.length}</CardField>
+                  <CardField label="By"><UserOutlined className="mr-1" />{t.createdBy}</CardField>
+                  <CardField label="Edited"><CalendarOutlined className="mr-1" />{t.lastModified}</CardField>
+                </div>
+                {isAdmin && <div className="mt-1 -ml-1.5">{templateRowActions(t)}</div>}
+              </>
+            )}
+          />
         </Card>
       ) : (
         <Row gutter={[16, 16]}>

@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Card, Table, Button, Space, Tag, Avatar, Input, Select, Modal, Form, Popconfirm, App, Row, Col } from "antd";
+import { Card, Button, Space, Tag, Avatar, Input, Select, Modal, Form, Popconfirm, App, Row, Col } from "antd";
+import type { TableProps } from "antd";
+import { ResponsiveTable } from "./ResponsiveTable";
 import { PlusOutlined, UserOutlined, MailOutlined, PhoneOutlined, EditOutlined, SearchOutlined, FilterOutlined, StopOutlined, CheckCircleOutlined } from "@ant-design/icons";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
@@ -9,6 +11,11 @@ import { usersApi, ApiUser } from "../lib/services";
 import { ApiError } from "../lib/api";
 
 const ROLE_OPTIONS = ["Admin", "Department Admin", "City Council Admin", "Planning Commission", "City Clerk", "Creator", "Reviewer", "Approver", "Viewer"];
+
+// Narrowest width at which all six member columns are still readable — the sum
+// of the column widths below. Under this the table scrolls rather than squeezes.
+const TABLE_MIN_W = 940;
+const PAGE_SIZE = 12;
 const roleColor = (role: string) =>
   role === "Super Admin" ? "magenta"
   : role === "Admin" ? "cyan"
@@ -40,7 +47,6 @@ export const MembersView: React.FC = () => {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<string | undefined>();
   const [deptFilter, setDeptFilter] = useState<string | undefined>();
-
   const activeFilterCount = [search, roleFilter, deptFilter].filter(Boolean).length;
   const clearFilters = () => {
     setSearch("");
@@ -158,69 +164,83 @@ export const MembersView: React.FC = () => {
     }
   };
 
-  const columns = [
+  // One implementation of the row controls, shared by the table and the mobile
+  // cards, so the two views can never drift apart on what a member can do.
+  const memberActions = (u: ApiUser) =>
+    canManageMember(u) ? (
+      <Space>
+        <Button type="text" icon={<EditOutlined />} onClick={() => openEdit(u)} title="Edit" />
+        {u.is_active ? (
+          <Popconfirm title="Deactivate this member?" okText="Deactivate" okButtonProps={{ danger: true }} onConfirm={() => deactivate(u)} disabled={u.is_superuser}>
+            <Button type="text" danger icon={<StopOutlined />} disabled={u.is_superuser} title="Deactivate" />
+          </Popconfirm>
+        ) : (
+          <Popconfirm title="Reactivate this member?" okText="Activate" onConfirm={() => activate(u)}>
+            <Button type="text" className="!text-emerald-600 dark:!text-emerald-400" icon={<CheckCircleOutlined />} title="Activate" />
+          </Popconfirm>
+        )}
+      </Space>
+    ) : null;
+
+  const departmentLabel = (id: number | null) =>
+    id && deptName[String(id)] ? deptName[String(id)] : null;
+
+  // Widths are declared so the six columns keep a stable layout once the table
+  // starts scrolling horizontally (see `scroll` below); they add up to TABLE_MIN_W.
+  const columns: TableProps<ApiUser>["columns"] = [
     {
       title: "Member",
       key: "name",
+      width: 260,
       render: (_: unknown, u: ApiUser) => (
         <Space>
-          <Avatar src={u.avatar_url || undefined} className="bg-indigo-500 text-white">
+          <Avatar src={u.avatar_url || undefined} className="bg-indigo-500 text-white shrink-0">
             {(u.first_name?.[0] || "") + (u.last_name?.[0] || "") || <UserOutlined />}
           </Avatar>
-          <div>
-            <div className="font-semibold text-slate-800 dark:text-slate-200">{u.name}</div>
-            <div className="text-xs text-slate-500 dark:text-slate-400"><MailOutlined className="mr-1" />{u.email}</div>
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">{u.name}</div>
+            {/* A long address must not stretch the row: it truncates, with the
+                full value kept in the tooltip so nothing becomes unreachable. */}
+            <div className="text-xs text-slate-500 dark:text-slate-400 truncate" title={u.email}>
+              <MailOutlined className="mr-1" />{u.email}
+            </div>
           </div>
         </Space>
       ),
     },
-    { title: "Phone", dataIndex: "phone", key: "phone", render: (p: string | null) => p ? <span className="text-xs"><PhoneOutlined className="mr-1" />{p}</span> : <span className="text-slate-400 dark:text-slate-400 text-xs">—</span> },
+    { title: "Phone", dataIndex: "phone", key: "phone", width: 150, render: (p: string | null) => p ? <span className="text-xs whitespace-nowrap"><PhoneOutlined className="mr-1" />{p}</span> : <span className="text-slate-400 dark:text-slate-400 text-xs">—</span> },
     {
-      title: "Role", dataIndex: "role", key: "role",
+      title: "Role", dataIndex: "role", key: "role", width: 150,
       filters: ROLE_OPTIONS.map((r) => ({ text: r, value: r })),
       filterMultiple: false,
       filteredValue: roleFilter ? [roleFilter] : null,
       render: (r: string) => <Tag color={roleColor(r)}>{r}</Tag>,
     },
     {
-      title: "Department", dataIndex: "department_id", key: "dept",
+      title: "Department", dataIndex: "department_id", key: "dept", width: 160, ellipsis: true,
       filters: deptOptions.map((d) => ({ text: d.label, value: d.value })),
       filterMultiple: false,
       filteredValue: deptFilter ? [deptFilter] : null,
-      render: (id: number | null) => id && deptName[String(id)] ? deptName[String(id)] : <span className="text-slate-400 dark:text-slate-400">Unassigned</span>,
+      render: (id: number | null) => departmentLabel(id) ?? <span className="text-slate-400 dark:text-slate-400">Unassigned</span>,
     },
-    { title: "Status", dataIndex: "is_active", key: "status", render: (a: boolean) => <Tag color={a ? "success" : "default"}>{a ? "Active" : "Inactive"}</Tag> },
+    { title: "Status", dataIndex: "is_active", key: "status", width: 110, render: (a: boolean) => <Tag color={a ? "success" : "default"}>{a ? "Active" : "Inactive"}</Tag> },
     {
-      title: "Actions", key: "actions", width: 110,
-      render: (_: unknown, u: ApiUser) => (
-        canManageMember(u) ? (
-          <Space>
-            <Button type="text" icon={<EditOutlined />} onClick={() => openEdit(u)} />
-            {u.is_active ? (
-              <Popconfirm title="Deactivate this member?" okText="Deactivate" okButtonProps={{ danger: true }} onConfirm={() => deactivate(u)} disabled={u.is_superuser}>
-                <Button type="text" danger icon={<StopOutlined />} disabled={u.is_superuser} title="Deactivate" />
-              </Popconfirm>
-            ) : (
-              <Popconfirm title="Reactivate this member?" okText="Activate" onConfirm={() => activate(u)}>
-                <Button type="text" className="!text-emerald-600 dark:!text-emerald-400" icon={<CheckCircleOutlined />} title="Activate" />
-              </Popconfirm>
-            )}
-          </Space>
-        ) : (
-          <span className="text-slate-300 dark:text-slate-600">—</span>
-        )
-      ),
+      title: "Actions", key: "actions", width: 110, fixed: "right",
+      render: (_: unknown, u: ApiUser) =>
+        memberActions(u) ?? <span className="text-slate-300 dark:text-slate-600">—</span>,
     },
   ];
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      <div className="flex items-center justify-between">
-        <div>
+      {/* Wraps rather than squeezes: on a phone the button drops under the
+          heading instead of compressing the title to two words per line. */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
           <h2 className="text-xl font-bold m-0 text-slate-800 dark:text-slate-100">Members</h2>
           <p className="text-slate-500 dark:text-slate-400 text-sm m-0">All members across departments. Assign existing people to departments, change roles, or add new members.</p>
         </div>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>Add Member</Button>
+        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate} className="shrink-0">Add Member</Button>
       </div>
 
       <Card variant="borderless" className="shadow-sm members-card">
@@ -265,7 +285,30 @@ export const MembersView: React.FC = () => {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </Col>
-            <Col xs={24} sm={12} md={14}>
+            {/* The card view has no column headers, so role and department get
+                real controls there. On the table these would only duplicate the
+                funnels, so each set shows for exactly one view. */}
+            <Col xs={12} className="md:hidden">
+              <Select
+                allowClear
+                className={`w-full ${roleFilter ? "filter-active" : ""}`}
+                placeholder="Role"
+                value={roleFilter}
+                onChange={(v) => setRoleFilter(v)}
+                options={ROLE_OPTIONS.map((r) => ({ value: r, label: r }))}
+              />
+            </Col>
+            <Col xs={12} className="md:hidden">
+              <Select
+                allowClear
+                className={`w-full ${deptFilter ? "filter-active" : ""}`}
+                placeholder="Department"
+                value={deptFilter}
+                onChange={(v) => setDeptFilter(v)}
+                options={deptOptions}
+              />
+            </Col>
+            <Col md={14} className="hidden md:block">
               <span className="text-[11px] text-slate-400 dark:text-slate-500">
                 Shortlist by role or department with the <FilterOutlined className="text-indigo-400" /> icon on those columns.
               </span>
@@ -273,17 +316,48 @@ export const MembersView: React.FC = () => {
           </Row>
         </div>
 
-        <Table
+        <ResponsiveTable<ApiUser>
           columns={columns}
           dataSource={users}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 12 }}
-          locale={{ emptyText: "No members match the filters." }}
+          pageSize={PAGE_SIZE}
+          scrollX={TABLE_MIN_W}
+          emptyText="No members match the filters."
           onChange={(_, filters) => {
             setRoleFilter((filters.role?.[0] as string) || undefined);
             setDeptFilter((filters.dept?.[0] as string) || undefined);
           }}
+          renderCard={(u) => (
+            <>
+              <div className="flex items-start gap-3">
+                <Avatar src={u.avatar_url || undefined} className="bg-indigo-500 text-white shrink-0">
+                  {(u.first_name?.[0] || "") + (u.last_name?.[0] || "") || <UserOutlined />}
+                </Avatar>
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200 break-words">{u.name}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 break-all">
+                    <MailOutlined className="mr-1" />{u.email}
+                  </div>
+                  {u.phone && (
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      <PhoneOutlined className="mr-1" />{u.phone}
+                    </div>
+                  )}
+                </div>
+                <div className="shrink-0 -mr-1.5">{memberActions(u)}</div>
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                <Tag color={roleColor(u.role)} className="!mr-0">{u.role}</Tag>
+                <Tag color={u.is_active ? "success" : "default"} className="!mr-0">
+                  {u.is_active ? "Active" : "Inactive"}
+                </Tag>
+                <span className="text-xs text-slate-500 dark:text-slate-400 min-w-0 break-words">
+                  {departmentLabel(u.department_id) ?? "Unassigned"}
+                </span>
+              </div>
+            </>
+          )}
         />
       </Card>
 
@@ -297,21 +371,23 @@ export const MembersView: React.FC = () => {
         forceRender
       >
         <Form form={form} layout="vertical" onFinish={handleSave}>
+          {/* Paired fields sit side by side from the small breakpoint up and
+              stack on a phone, where two half-width inputs are unusable. */}
           <Row gutter={12}>
-            <Col span={12}><Form.Item name="first_name" label="First name" rules={[{ required: true, message: "First name" }]}><Input placeholder="John" /></Form.Item></Col>
-            <Col span={12}><Form.Item name="last_name" label="Last name" rules={[{ required: true, message: "Last name" }]}><Input placeholder="Doe" /></Form.Item></Col>
+            <Col xs={24} sm={12}><Form.Item name="first_name" label="First name" rules={[{ required: true, message: "First name" }]}><Input placeholder="John" /></Form.Item></Col>
+            <Col xs={24} sm={12}><Form.Item name="last_name" label="Last name" rules={[{ required: true, message: "Last name" }]}><Input placeholder="Doe" /></Form.Item></Col>
           </Row>
           <Form.Item name="email" label="Email" rules={[{ required: true, type: "email", message: "Valid email required" }]}>
             <Input placeholder="j.doe@citygov.org" disabled={!!editing} />
           </Form.Item>
           <Form.Item name="phone" label="Phone (optional)"><Input placeholder="+1 (555) 123-4567" /></Form.Item>
           <Row gutter={12}>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="role" label="Role" rules={[{ required: true, message: "Select a role" }]}>
                 <Select placeholder="Role" options={assignableRoles.map((r) => ({ value: r, label: r }))} />
               </Form.Item>
             </Col>
-            <Col span={12}>
+            <Col xs={24} sm={12}>
               <Form.Item name="department_id" label="Department">
                 <Select allowClear placeholder="Assign department" options={deptOptions} />
               </Form.Item>

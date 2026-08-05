@@ -663,3 +663,47 @@ export function uploadToS3(
     xhr.send(file);
   });
 }
+
+// --------------------------------------------------------------------------- //
+// Global search (header search bar)
+// --------------------------------------------------------------------------- //
+
+// Mirrors app/schema/search.py::SearchEntity on the backend.
+export type SearchEntity =
+  | "agenda"
+  | "meeting"
+  | "template"
+  | "workflow"
+  | "department"
+  | "user";
+
+export interface ApiSearchHit {
+  type: SearchEntity;
+  id: number;
+  title: string;
+  subtitle: string | null;
+  slug: string | null;
+  status: string | null;
+  department: string | null;
+}
+
+export interface ApiSearchResults {
+  query: string;
+  items: ApiSearchHit[];
+  // Per-type totals, which may exceed the number of items returned for that
+  // type (the backend caps items at `limit` per type).
+  counts: Partial<Record<SearchEntity, number>>;
+  total: number;
+}
+
+export const searchApi = {
+  // `q` must be at least 2 characters or the backend responds 422.
+  global: (q: string, params?: { types?: SearchEntity[]; limit?: number }) =>
+    request<ApiSearchResults>("/api/search", {
+      query: {
+        q,
+        types: params?.types?.join(","),
+        limit: params?.limit,
+      },
+    }),
+};

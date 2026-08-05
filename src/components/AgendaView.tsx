@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, Button, Table, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal } from 'antd';
+import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal } from 'antd';
 import type { UploadProps } from 'antd';
 import {
   PlusOutlined,
@@ -31,6 +31,7 @@ import {
   MessageOutlined,
   ProfileOutlined
 } from '@ant-design/icons';
+import { ResponsiveTable, CardField } from './ResponsiveTable';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { AgendaItem, WorkflowStage } from '../data/mockData';
@@ -796,6 +797,22 @@ export const AgendaView: React.FC = () => {
     );
   };
 
+  // One implementation of the row controls for the list table and its mobile
+  // cards, so the delete permission cannot drift between the two.
+  const agendaRowActions = (record: AgendaItem) => {
+    const canDelete = isAdmin || (isCreator && record.status === 'Draft' && record.createdBy === user?.name);
+    return (
+      <Space>
+        <Button type="link" className="!px-0" onClick={() => setSelectedAgendaIdForReview(record.id)}>Open</Button>
+        {canDelete && (
+          <Popconfirm title="Delete this agenda item?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(record.id)}>
+            <Button type="text" danger icon={<DeleteOutlined />} title="Delete" />
+          </Popconfirm>
+        )}
+      </Space>
+    );
+  };
+
   const tableColumns = [
     { title: 'Agenda Item Title', dataIndex: 'title', key: 'title', render: (text: string) => <span className="font-semibold text-slate-800 dark:text-slate-200">{text}</span> },
     { title: 'Template', dataIndex: 'templateName', key: 'templateName' },
@@ -808,19 +825,7 @@ export const AgendaView: React.FC = () => {
     { title: 'Due Date', dataIndex: 'dueDate', key: 'dueDate' },
     {
       title: 'Actions', key: 'actions', width: 160,
-      render: (_: unknown, record: AgendaItem) => {
-        const canDelete = isAdmin || (isCreator && record.status === 'Draft' && record.createdBy === user?.name);
-        return (
-          <Space>
-            <Button type="link" onClick={() => setSelectedAgendaIdForReview(record.id)}>Open</Button>
-            {canDelete && (
-              <Popconfirm title="Delete this agenda item?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(record.id)}>
-                <Button type="text" danger icon={<DeleteOutlined />} />
-              </Popconfirm>
-            )}
-          </Space>
-        );
-      }
+      render: (_: unknown, record: AgendaItem) => agendaRowActions(record)
     }
   ];
 
@@ -1477,7 +1482,29 @@ export const AgendaView: React.FC = () => {
 
       {viewMode === 'list' && (
         <Card variant="borderless" className="shadow-sm">
-          <Table columns={tableColumns} dataSource={agendaItems} rowKey="id" pagination={{ pageSize: 10 }} />
+          <ResponsiveTable<AgendaItem>
+            columns={tableColumns}
+            dataSource={agendaItems}
+            rowKey="id"
+            pageSize={10}
+            scrollX={1100}
+            emptyText="No agenda items yet."
+            renderCard={(item) => (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 break-words min-w-0">{item.title}</span>
+                  <Tag color={statusTagColor(item.status)} className="!mr-0 shrink-0">{item.status}</Tag>
+                </div>
+                <div className="mt-2 space-y-1">
+                  <CardField label="Stage"><Tag color="blue" className="!mr-0">{item.currentStage}</Tag></CardField>
+                  <CardField label="Due">{item.dueDate || '—'}</CardField>
+                  <CardField label="Template">{item.templateName}</CardField>
+                  <CardField label="By">{item.createdBy}</CardField>
+                </div>
+                <div className="mt-1 -ml-1">{agendaRowActions(item)}</div>
+              </>
+            )}
+          />
         </Card>
       )}
 

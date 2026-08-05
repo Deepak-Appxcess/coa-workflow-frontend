@@ -35,6 +35,7 @@ import { MeetingsView } from '../components/MeetingsView';
 import { MergeView } from '../components/MergeView';
 import { ReportsView } from '../components/ReportsView';
 import { SettingsView } from '../components/SettingsView';
+import { GlobalSearch } from '../components/GlobalSearch';
 
 const { Header, Sider, Content } = Layout;
 
@@ -244,6 +245,15 @@ export default function Home() {
         >
           {/* Breadcrumb path */}
           <Breadcrumb items={getBreadcrumbs()} />
+
+          {/* Global search — one bar across agendas, meetings, templates,
+              workflows, departments and members. `leading-normal` stops the
+              Header's 64px line-height from stretching the input. */}
+          <div className="flex-1 flex items-center justify-center px-6 min-w-0 leading-normal">
+            <div className="w-full max-w-md">
+              <GlobalSearch />
+            </div>
+          </div>
 
           {/* Right Header Options */}
           <Space size={16}>

@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState } from 'react';
-import { Table, Card, Button, Modal, Form, Input, Select, Tag, Space, Avatar, Descriptions, Popconfirm, App } from 'antd';
+import { Card, Button, Modal, Form, Input, Select, Tag, Space, Avatar, Descriptions, Popconfirm, App } from 'antd';
+import { ResponsiveTable, CardField } from './ResponsiveTable';
 import {
   PlusOutlined,
   ArrowLeftOutlined,
@@ -18,6 +19,16 @@ import { departmentsApi, usersApi, ApiUser } from '../lib/services';
 import { ApiError } from '../lib/api';
 
 const ROLE_OPTIONS: Member['role'][] = ['Department Admin', 'Creator', 'Reviewer', 'Approver', 'Viewer'];
+
+// Shared by the table column and the mobile card so a role reads the same colour
+// in both views.
+const roleTagColor = (role: Member['role']) =>
+  role === 'Admin' ? 'cyan'
+  : role === 'Department Admin' ? 'red'
+  : role === 'Approver' ? 'green'
+  : role === 'Reviewer' ? 'purple'
+  : role === 'Creator' ? 'blue'
+  : 'default';
 
 export const DepartmentsView: React.FC = () => {
   const {
@@ -195,6 +206,37 @@ export const DepartmentsView: React.FC = () => {
   // A department admin may manage members only inside their own department.
   const canManageMembers = !!selectedDept && canManageDept(selectedDept);
 
+  // One implementation of each row's controls, used by the table and by the
+  // mobile cards, so the two can never disagree about what is permitted.
+  const deptActions = (record: Department) => (
+    <Space>
+      <Button type="link" className="!px-0" onClick={() => setSelectedDeptIdForDetail(record.id)}>Members</Button>
+      {canManageDept(record) && (
+        <>
+          <Button type="text" icon={<EditOutlined />} onClick={() => openEditDept(record)} title="Edit" />
+          <Popconfirm
+            title="Delete department?"
+            description="This also detaches its members, templates, and workflows."
+            okText="Delete"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => handleDeleteDept(record)}
+          >
+            <Button type="text" danger icon={<DeleteOutlined />} title="Delete" />
+          </Popconfirm>
+        </>
+      )}
+    </Space>
+  );
+
+  const memberActions = (record: Member) => (
+    <Space>
+      <Button type="text" icon={<EditOutlined />} onClick={() => openEditMember(record)} title="Edit" />
+      <Popconfirm title="Remove this member from the department?" okText="Remove" okButtonProps={{ danger: true }} onConfirm={() => handleRemoveMember(record)}>
+        <Button type="text" danger icon={<DeleteOutlined />} title="Remove" />
+      </Popconfirm>
+    </Space>
+  );
+
   const deptColumns = [
     {
       title: 'Department',
@@ -235,25 +277,7 @@ export const DepartmentsView: React.FC = () => {
       title: 'Actions',
       key: 'actions',
       width: isAdmin ? 280 : 100,
-      render: (_: unknown, record: Department) => (
-        <Space>
-          <Button type="link" onClick={() => setSelectedDeptIdForDetail(record.id)}>Members</Button>
-          {canManageDept(record) && (
-            <>
-              <Button type="text" icon={<EditOutlined />} onClick={() => openEditDept(record)} />
-              <Popconfirm
-                title="Delete department?"
-                description="This also detaches its members, templates, and workflows."
-                okText="Delete"
-                okButtonProps={{ danger: true }}
-                onConfirm={() => handleDeleteDept(record)}
-              >
-                <Button type="text" danger icon={<DeleteOutlined />} />
-              </Popconfirm>
-            </>
-          )}
-        </Space>
-      )
+      render: (_: unknown, record: Department) => deptActions(record)
     }
   ];
 
@@ -281,29 +305,14 @@ export const DepartmentsView: React.FC = () => {
       title: 'System Role',
       dataIndex: 'role',
       key: 'role',
-      render: (role: Member['role']) => {
-        let color = 'default';
-        if (role === 'Admin') color = 'cyan';
-        else if (role === 'Department Admin') color = 'red';
-        else if (role === 'Approver') color = 'green';
-        else if (role === 'Reviewer') color = 'purple';
-        else if (role === 'Creator') color = 'blue';
-        return <Tag color={color}>{role}</Tag>;
-      }
+      render: (role: Member['role']) => <Tag color={roleTagColor(role)}>{role}</Tag>
     },
     ...(canManageMembers ? [
       {
         title: 'Actions',
         key: 'actions',
         width: 120,
-        render: (_: unknown, record: Member) => (
-          <Space>
-            <Button type="text" icon={<EditOutlined />} onClick={() => openEditMember(record)} />
-            <Popconfirm title="Remove this member from the department?" okText="Remove" okButtonProps={{ danger: true }} onConfirm={() => handleRemoveMember(record)}>
-              <Button type="text" danger icon={<DeleteOutlined />} />
-            </Popconfirm>
-          </Space>
-        )
+        render: (_: unknown, record: Member) => memberActions(record)
       }
     ] : [])
   ];
@@ -337,12 +346,26 @@ export const DepartmentsView: React.FC = () => {
         </Card>
 
         <Card title="Department Members & Roles" variant="borderless" className="shadow-sm">
-          <Table
+          <ResponsiveTable<Member>
             columns={memberColumns}
             dataSource={selectedDept.members}
             rowKey="id"
-            pagination={false}
-            locale={{ emptyText: "No members added to this department yet." }}
+            pageSize={0}
+            scrollX={720}
+            emptyText="No members added to this department yet."
+            renderCard={(m) => (
+              <div className="flex items-start gap-3">
+                <Avatar icon={<UserOutlined />} className="bg-slate-400 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200 break-words">{m.name}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 break-all">
+                    <MailOutlined className="mr-1" />{m.email}
+                  </div>
+                  <Tag color={roleTagColor(m.role)} className="mt-2 !mr-0">{m.role}</Tag>
+                </div>
+                {canManageMembers && <div className="shrink-0 -mr-1.5">{memberActions(m)}</div>}
+              </div>
+            )}
           />
         </Card>
 
@@ -420,7 +443,32 @@ export const DepartmentsView: React.FC = () => {
       </div>
 
       <Card variant="borderless" className="shadow-sm">
-        <Table columns={deptColumns} dataSource={departments} rowKey="id" pagination={{ pageSize: 10 }} />
+        <ResponsiveTable<Department>
+          columns={deptColumns}
+          dataSource={departments}
+          rowKey="id"
+          pageSize={10}
+          scrollX={760}
+          emptyText="No departments yet."
+          renderCard={(d) => (
+            <>
+              <div className="flex items-start gap-3">
+                <Avatar shape="square" icon={<ApartmentOutlined />} className="bg-indigo-500 text-white shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200 break-words leading-snug">{d.name}</div>
+                  {d.description && (
+                    <div className="text-xs text-slate-400 dark:text-slate-500 break-words mt-0.5">{d.description}</div>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <Tag color="blue" className="font-mono !mr-0">{d.code}</Tag>
+                <CardField label="Members">{d.members.length}</CardField>
+              </div>
+              <div className="mt-1 -ml-1">{deptActions(d)}</div>
+            </>
+          )}
+        />
       </Card>
 
       <Modal
