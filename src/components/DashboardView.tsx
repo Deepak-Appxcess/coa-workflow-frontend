@@ -32,6 +32,10 @@ import { agendaApi } from '../lib/services';
 import { auditEntryAdapter } from '../lib/adapters';
 import { AuditLogEntry, AgendaItem, Workflow } from '../data/mockData';
 
+// The personal work queue shows this many items up front; the rest sit behind
+// "View more" so the card stays short no matter how big the queue gets.
+const ACTION_PREVIEW_COUNT = 3;
+
 const STATUS_COLOR: Record<string, string> = {
   Draft: '#9ca3af',
   'Under Review': '#f59e0b',
@@ -245,6 +249,8 @@ export const DashboardView: React.FC = () => {
   const [audit, setAudit] = useState<AuditLogEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(true);
   const [actingId, setActingId] = useState<string | null>(null);
+  // Collapsed by default: only ACTION_PREVIEW_COUNT items show until "View more".
+  const [showAllActionItems, setShowAllActionItems] = useState(false);
   // Day clicked in the Activity Calendar; its log takes over the Recent Activity
   // card until cleared (null = show the default recent feed).
   const [selectedCalDay, setSelectedCalDay] = useState<string | null>(null);
@@ -504,26 +510,26 @@ export const DashboardView: React.FC = () => {
               <div className="text-lg font-bold leading-none text-amber-600 dark:text-amber-400">{myActionItems.length}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700/80 dark:text-amber-300/70">Awaiting you</div>
             </button>
-            <div className="rounded-xl px-3 py-1.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20">
+            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
               <div className="text-lg font-bold leading-none text-rose-600 dark:text-rose-400">{attentionItems.length}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700/80 dark:text-rose-300/70">Due soon</div>
-            </div>
+            </button>
             {myRejectedItems.length > 0 && (
               <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
                 <div className="text-lg font-bold leading-none text-rose-700 dark:text-rose-300">{myRejectedItems.length}</div>
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700/80 dark:text-rose-300/70">Sent back</div>
               </button>
             )}
-            <div className="rounded-xl px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700">
+            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
               <div className="text-lg font-bold leading-none text-slate-600 dark:text-slate-300">{myDrafts}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">My drafts</div>
-            </div>
+            </button>
           </div>
         </div>
 
         {myActionItems.length > 0 ? (
           <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
-            {myActionItems.slice(0, 6).map(item => (
+            {(showAllActionItems ? myActionItems : myActionItems.slice(0, ACTION_PREVIEW_COUNT)).map(item => (
               <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 py-2.5">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-lg shrink-0 bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center">
@@ -550,9 +556,13 @@ export const DashboardView: React.FC = () => {
                 </Space>
               </div>
             ))}
-            {myActionItems.length > 6 && (
+            {myActionItems.length > ACTION_PREVIEW_COUNT && (
               <div className="pt-2 text-center">
-                <Button type="link" size="small" onClick={() => setActiveModule('agenda')}>View all {myActionItems.length} items →</Button>
+                <Button type="link" size="small" onClick={() => setShowAllActionItems(v => !v)}>
+                  {showAllActionItems
+                    ? 'Show less'
+                    : `View more (${myActionItems.length - ACTION_PREVIEW_COUNT}) →`}
+                </Button>
               </div>
             )}
           </div>

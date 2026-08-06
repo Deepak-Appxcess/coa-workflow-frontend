@@ -1395,6 +1395,14 @@ export const AgendaView: React.FC = () => {
   // ---------------------------------------------------------------- List / board / create
   return (
     <div className="space-y-6 animate-fadeIn">
+      <style>{`
+        /* Day cells are short once the month grid is fitted to the viewport, so the
+           per-day overflow uses a hairline scrollbar instead of the chunky default. */
+        .cal-day-scroll { scrollbar-width: thin; }
+        .cal-day-scroll::-webkit-scrollbar { width: 4px; }
+        .cal-day-scroll::-webkit-scrollbar-thumb { background: rgba(100,116,139,.35); border-radius: 4px; }
+        .cal-day-scroll::-webkit-scrollbar-track { background: transparent; }
+      `}</style>
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 sm:p-5">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="flex items-start gap-3 min-w-0">
@@ -1629,9 +1637,18 @@ export const AgendaView: React.FC = () => {
           const d = String(it.dueDate || '').slice(0, 10);
           if (d) (byDate[d] ||= []).push(it);
         });
+        // The month grid stretches to fill whatever height is left on screen, so the
+        // calendar never runs past the fold: rows share the space evenly (1fr each)
+        // and each day cell scrolls internally if it holds more items than it can show.
+        const weekRows = Math.ceil((firstWeekday + daysInMonth) / 7);
         return (
-          <Card variant="borderless" className="shadow-sm">
-            <div className="flex items-center justify-between mb-4">
+          <Card
+            variant="borderless"
+            className="shadow-sm agenda-calendar-card"
+            styles={{ body: { padding: 16, height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } }}
+            style={{ height: 'calc(100vh - 232px)', minHeight: 380 }}
+          >
+            <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
               <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 m-0">{monthLabel} {agendaCalMonth.y}</h3>
               <div className="flex items-center gap-2">
                 <Button size="small" onClick={() => shift(-1)}>‹ Prev</Button>
@@ -1639,44 +1656,44 @@ export const AgendaView: React.FC = () => {
                 <Button size="small" onClick={() => shift(1)}>Next ›</Button>
               </div>
             </div>
-            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400 dark:text-slate-500 mb-1">
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400 dark:text-slate-500 mb-1 shrink-0">
               {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => <div key={d}>{d}</div>)}
             </div>
-            <div className="grid grid-cols-7 gap-1">
-              {Array.from({ length: firstWeekday }).map((_, i) => <div key={`pad-${i}`} className="min-h-[104px] rounded-lg bg-slate-50/50 dark:bg-slate-900/40" />)}
+            <div
+              className="grid grid-cols-7 gap-1 flex-1 min-h-0"
+              style={{ gridTemplateRows: `repeat(${weekRows}, minmax(0, 1fr))` }}
+            >
+              {Array.from({ length: firstWeekday }).map((_, i) => <div key={`pad-${i}`} className="rounded-lg bg-slate-50/50 dark:bg-slate-900/40" />)}
               {Array.from({ length: daysInMonth }, (_, i) => {
                 const dayNum = i + 1;
                 const dateStr = `${agendaCalMonth.y}-${String(agendaCalMonth.m + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
                 const dayItems = byDate[dateStr] || [];
                 const isToday = dateStr === todayStr;
                 return (
-                  <div key={dayNum} className={`min-h-[104px] rounded-lg border p-1.5 flex flex-col gap-1 ${isToday ? 'border-indigo-400 bg-indigo-50/40 dark:bg-indigo-500/10' : 'border-slate-100 dark:border-slate-800'}`}>
-                    <div className={`text-[11px] font-bold ${isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>{dayNum}</div>
-                    <div className="flex flex-col gap-1 overflow-hidden">
-                      {dayItems.slice(0, 3).map(it => {
+                  <div key={dayNum} className={`min-h-0 overflow-hidden rounded-lg border p-1 flex flex-col gap-0.5 ${isToday ? 'border-indigo-400 bg-indigo-50/40 dark:bg-indigo-500/10' : 'border-slate-100 dark:border-slate-800'}`}>
+                    <div className={`text-[11px] font-bold shrink-0 leading-none ${isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>{dayNum}</div>
+                    <div className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto cal-day-scroll">
+                      {dayItems.map(it => {
                         const m = statusMeta(it.status);
                         return (
                           <button
                             key={it.id}
                             onClick={() => setSelectedAgendaIdForReview(it.id)}
                             title={`${it.title} — ${m.label}`}
-                            className={`text-left text-[10px] leading-tight px-1.5 py-1 rounded-md truncate font-semibold hover:opacity-80 transition-opacity ${m.cls}`}
+                            className={`text-left text-[10px] leading-tight px-1 py-0.5 rounded shrink-0 truncate font-semibold hover:opacity-80 transition-opacity ${m.cls}`}
                           >
                             <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1 align-middle ${m.dot}`} />
                             {it.title}
                           </button>
                         );
                       })}
-                      {dayItems.length > 3 && (
-                        <span className="text-[9px] text-slate-400 dark:text-slate-500 font-semibold pl-1">+{dayItems.length - 3} more</span>
-                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
             {/* Legend */}
-            <div className="mt-4 flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
               {['Draft', 'Under Review', 'Approved', 'Rejected', 'Published'].map(s => {
                 const m = statusMeta(s);
                 return <span key={s} className="inline-flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${m.dot}`} />{m.label}</span>;
