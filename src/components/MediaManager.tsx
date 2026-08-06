@@ -166,7 +166,7 @@ export const MediaManager: React.FC<Props> = ({ itemId, attachments, canEdit, on
       {uploading && (
         <div className="p-4 border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 rounded-xl space-y-2 shadow-sm animate-fadeIn">
           <div className="flex justify-between items-center text-xs">
-            <span className="font-semibold text-slate-700 dark:text-slate-350">Uploading file to S3...</span>
+            <span className="font-semibold text-slate-700 dark:text-slate-350">Uploading PDF...</span>
             <span className="font-bold text-indigo-600 dark:text-indigo-400">{uploadPercent}%</span>
           </div>
           <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
