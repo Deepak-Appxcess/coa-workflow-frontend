@@ -199,7 +199,7 @@ export default function Home() {
         theme={theme === 'dark' ? 'dark' : 'light'}
         className="shadow-md"
         breakpoint="lg"
-        collapsedWidth="80"
+        collapsedWidth="64"
         style={{
           height: '100vh',
           position: 'sticky',
@@ -211,7 +211,7 @@ export default function Home() {
           borderRight: theme === 'dark' ? '1px solid #1e293b' : '1px solid #e2e8f0',
         }}
       >
-        <div className="h-16 flex items-center justify-start gap-3 border-b border-slate-200 dark:border-slate-700 px-4 bg-white dark:bg-slate-900">
+        <div className="h-16 flex items-center justify-center lg:justify-start gap-3 border-b border-slate-200 dark:border-slate-700 px-2 lg:px-4 bg-white dark:bg-slate-900">
           <div className="flex flex-col justify-center text-left">
             <img src="/label.png" alt="LRGVDC" className="h-7 object-contain dark:[filter:brightness(0)_invert(1)]" />
             <span className="text-[9px] font-bold tracking-widest text-blue-700 dark:text-indigo-300 uppercase mt-0.5">
@@ -238,7 +238,7 @@ export default function Home() {
       <Layout className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
         {/* Top Header */}
         <Header
-          className={`h-16 flex items-center justify-between px-3 sm:px-6 border-b ${theme === 'dark'
+          className={`min-h-16 !h-auto md:!h-16 flex flex-wrap md:flex-nowrap items-center gap-2 md:gap-3 px-3 sm:px-6 py-2 md:py-0 leading-normal border-b ${theme === 'dark'
               ? 'bg-slate-950 border-slate-900'
               : 'bg-white border-slate-200'
             }`}
@@ -247,16 +247,17 @@ export default function Home() {
           <Breadcrumb items={getBreadcrumbs()} />
 
           {/* Global search — one bar across agendas, meetings, templates,
-              workflows, departments and members. `leading-normal` stops the
-              Header's 64px line-height from stretching the input. */}
-          <div className="flex-1 flex items-center justify-center px-2 sm:px-6 min-w-0 leading-normal">
-            <div className="w-full max-w-md">
+              workflows, departments and members. On phones it drops to its own
+              full-width row (order-3) so it never crowds the breadcrumb/icons.
+              `leading-normal` stops the Header's 64px line-height stretching it. */}
+          <div className="order-3 md:order-2 w-full md:flex-1 min-w-0 flex items-center md:justify-center md:px-6 leading-normal">
+            <div className="w-full md:max-w-md min-w-0">
               <GlobalSearch />
             </div>
           </div>
 
           {/* Right Header Options */}
-          <Space size={16}>
+          <Space size={16} className="order-2 md:order-3 ml-auto md:ml-0">
             
 
             {/* Notification Bell */}
