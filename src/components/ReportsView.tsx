@@ -92,14 +92,17 @@ export const ReportsView: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  // Every column is single-line: headers and cells never wrap to a second row —
+  // anything too wide is cut with an ellipsis, with the full text on hover.
   const columns = [
     {
       title: 'Action Date/Time',
       dataIndex: 'date',
       key: 'date',
       width: 170,
+      ellipsis: true,
       render: (date: string) => (
-        <span className="text-slate-500 dark:text-slate-400 text-xs">
+        <span className="text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap" title={date}>
           <CalendarOutlined className="mr-1" /> {date}
         </span>
       )
@@ -108,8 +111,9 @@ export const ReportsView: React.FC = () => {
       title: 'Agenda File Title',
       dataIndex: 'agendaTitle',
       key: 'agendaTitle',
+      ellipsis: true,
       render: (title: string) => (
-        <span className="font-semibold text-xs text-slate-800 dark:text-slate-200 block truncate max-w-[250px]">
+        <span className="font-semibold text-xs text-slate-800 dark:text-slate-200 block truncate" title={title}>
           {title}
         </span>
       )
@@ -119,17 +123,23 @@ export const ReportsView: React.FC = () => {
       dataIndex: 'departmentName',
       key: 'departmentName',
       width: 180,
-      render: (name: string) => name || <span className="text-slate-400 dark:text-slate-400">—</span>,
+      ellipsis: true,
+      render: (name: string) => (
+        name
+          ? <span className="block truncate" title={name}>{name}</span>
+          : <span className="text-slate-400 dark:text-slate-400">—</span>
+      ),
     },
     {
       title: 'Action Executive',
       dataIndex: 'user',
       key: 'user',
       width: 150,
+      ellipsis: true,
       render: (user: string, record: AuditLogEntry) => (
-        <div className="text-xs">
-          <span className="font-medium">{user}</span>
-          {record.role && <div className="text-[10px] text-slate-400 dark:text-slate-400">{record.role}</div>}
+        <div className="text-xs min-w-0" title={record.role ? `${user} · ${record.role}` : user}>
+          <div className="font-medium truncate">{user}</div>
+          {record.role && <div className="text-[10px] text-slate-400 dark:text-slate-400 truncate">{record.role}</div>}
         </div>
       )
     },
@@ -138,14 +148,16 @@ export const ReportsView: React.FC = () => {
       dataIndex: 'action',
       key: 'action',
       width: 150,
+      ellipsis: true,
       render: (action: string) => <Tag color={actionColor(action)}>{action}</Tag>
     },
     {
       title: 'Feedback Comment',
       dataIndex: 'comment',
       key: 'comment',
+      ellipsis: true,
       render: (comment: string) => (
-        <span className="text-xs italic text-slate-500 dark:text-slate-400">
+        <span className="text-xs italic text-slate-500 dark:text-slate-400 block truncate" title={comment || ''}>
           {comment ? `"${comment}"` : '—'}
         </span>
       )
@@ -227,6 +239,15 @@ export const ReportsView: React.FC = () => {
       </Card>
 
       <Card variant="borderless" className="shadow-sm">
+        <style>{`
+          /* Column headings stay on one line; a heading too wide for its column is
+             cut with an ellipsis rather than wrapping the header row to two lines. */
+          .audit-table .ant-table-thead > tr > th {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+        `}</style>
         <ResponsiveTable<AuditLogEntry>
           columns={columns}
           dataSource={filteredHistory}
@@ -234,6 +255,7 @@ export const ReportsView: React.FC = () => {
           loading={loading}
           pageSize={15}
           scrollX={1100}
+          tableClassName="audit-table"
           emptyText="No audit events matching criteria."
           renderCard={(e) => (
             <>

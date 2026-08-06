@@ -41,6 +41,7 @@ import { ApiError, API_BASE, tokenStore } from '../lib/api';
 import { MediaManager } from './MediaManager';
 import { ScheduleManager } from './ScheduleManager';
 import { buildAgendaDocument, printAgendaDocument, parseTemplateSections } from '../lib/agendaDocument';
+import { canActOnCurrentStage } from '../lib/stageAuth';
 
 export const AgendaView: React.FC = () => {
   const {
@@ -558,55 +559,12 @@ export const AgendaView: React.FC = () => {
     return list.map(w => ({ value: w.id, label: w.name }));
   }, [workflows, currentReviewItem, user]);
 
+  // Whoever sees the decision panel must also pass the server check, so an
+  // unauthorized user never gets a button that ends in a 403. The rule itself
+  // lives in lib/stageAuth so the dashboard queue applies the identical test.
   const isUserAssignedToCurrentStage = useMemo(() => {
     if (!currentReviewItem) return false;
-    // Mirror the backend's per-stage authorization EXACTLY (record_decision):
-    // whoever sees the decision panel must also pass the server check, so an
-    // unauthorized user never gets a button that ends in a 403.
-    if (user?.is_superuser || user?.role === 'Super Admin') return true;
-
-    // Check if explicitly tagged as reviewer and decision is pending
-    const isPendingTaggedReviewer = currentReviewItem.reviews?.some(
-      r => String(r.user?.id) === String(user?.id) && r.decision === 'Pending'
-    );
-    if (isPendingTaggedReviewer) {
-      return true;
-    }
-
-    // No workflow stage at all -> the backend treats the item as unrestricted.
-    if (!currentReviewItem.workflowId || !currentReviewItem.currentStage) return true;
-    const workflow = workflows.find(w => String(w.id) === String(currentReviewItem.workflowId));
-    const stage = workflow?.stages.find(s => s.name === currentReviewItem.currentStage);
-    // Stage exists but isn't visible/resolvable for this user -> not authorized.
-    if (!stage) {
-      return false;
-    }
-
-    // Per-stage authorization mirrors the backend: the user qualifies if their
-    // ROLE or their DEPARTMENT/membership is assigned to THIS stage.
-    const depts = stage.assignedDepartments || [];
-    const explicitUsers = stage.assignedUserIds || [];
-
-    // Role-based.
-    if (stage.assignedRoles.includes(user?.role || '')) return true;
-
-    // Department / member-based.
-    for (const d of depts) {
-      const memberIds = d.memberIds || [];
-      if (memberIds.length) {
-        if (memberIds.includes(String(user?.id))) return true;
-      } else if (d.departmentId && String(user?.department_id) === String(d.departmentId)) {
-        return true;
-      }
-    }
-
-    // Explicitly resolved members on the stage.
-    if (explicitUsers.includes(String(user?.id))) return true;
-
-    // Unrestricted stage (nothing assigned) stays permissive for back-compat.
-    if (!stage.assignedRoles.length && !depts.length && !explicitUsers.length) return true;
-
-    return false;
+    return canActOnCurrentStage(currentReviewItem, workflows, user);
   }, [currentReviewItem, workflows, user]);
 
   // Human-readable "who can act here" summary for the current stage — shown to

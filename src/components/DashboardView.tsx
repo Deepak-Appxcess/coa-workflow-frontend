@@ -30,6 +30,7 @@ import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { agendaApi } from '../lib/services';
 import { auditEntryAdapter } from '../lib/adapters';
+import { canActOnCurrentStage } from '../lib/stageAuth';
 import { AuditLogEntry, AgendaItem, Workflow } from '../data/mockData';
 
 // The personal work queue shows this many items up front; the rest sit behind
@@ -256,19 +257,15 @@ export const DashboardView: React.FC = () => {
   const [selectedCalDay, setSelectedCalDay] = useState<string | null>(null);
 
   const isAdmin = user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin' || user?.role === 'Department Admin';
-  // The City Clerk can review/act on any stage, so every in-flight agenda is theirs to see.
-  const isCityClerk = user?.role === 'City Clerk';
 
   // Does an agenda currently need THIS user to act (review / approve / reject)?
+  // Delegates to the shared check that mirrors the backend's per-stage rule, so the
+  // queue only ever lists items whose Approve/Reject the server will actually accept
+  // — a role alone (Admin, Department Admin, City Clerk) is not a global override.
   const needsMyAction = useCallback((item: AgendaItem): boolean => {
     if (item.status !== 'Under Review') return false;
-    if (isCityClerk) return true; // City Clerk can review/approve/reject at any stage
-    const wf = workflows.find(w => String(w.id) === String(item.workflowId));
-    const stage = wf?.stages.find(s => s.name === item.currentStage);
-    if (stage?.assignedUserIds?.length) return stage.assignedUserIds.includes(String(user?.id));
-    if (stage) return isAdmin || stage.assignedRoles.includes(user?.role || '');
-    return isAdmin; // no stage info → only admins treat it as actionable
-  }, [workflows, user, isAdmin, isCityClerk]);
+    return canActOnCurrentStage(item, workflows, user);
+  }, [workflows, user]);
 
   const myActionItems = useMemo(() => agendaItems.filter(needsMyAction), [agendaItems, needsMyAction]);
 

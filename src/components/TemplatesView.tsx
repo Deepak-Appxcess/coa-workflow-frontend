@@ -1467,21 +1467,25 @@ export const TemplatesView: React.FC = () => {
           />
         </Card>
       ) : (
-        <Row gutter={[16, 16]}>
+        // Every tile is the same size: the Col is a flex box and the Card fills it,
+        // so all cards in a row share the tallest one's height. Inside, the header
+        // never wraps and the body is a fixed block, so widths and heights match.
+        <Row gutter={[16, 16]} align="stretch">
           {templates.map(t => (
-            <Col key={t.id} xs={24} sm={12} lg={6}>
+            <Col key={t.id} xs={24} sm={12} lg={6} className="flex">
               <Card
-                className="hover:-translate-y-1 transition-all duration-300 shadow-sm hover:shadow-md"
+                className="w-full h-full flex flex-col hover:-translate-y-1 transition-all duration-300 shadow-sm hover:shadow-md"
+                styles={{ body: { flex: 1 } }}
                 title={
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm truncate max-w-[120px]">{t.name}</span>
-                    <Space size={4}>
+                  <div className="flex items-center justify-between gap-2 flex-nowrap">
+                    <span className="font-semibold text-sm truncate min-w-0" title={t.name}>{t.name}</span>
+                    <Space size={4} className="shrink-0 flex-nowrap">
                       {sectionCountOf(t) !== null
-                        ? <Tag color="geekblue">Sections</Tag>
-                        : t.html_layout && <Tag color="purple">HTML</Tag>}
+                        ? <Tag color="geekblue" className="!mr-0">Sections</Tag>
+                        : t.html_layout && <Tag color="purple" className="!mr-0">HTML</Tag>}
                       <Tag
                         color={t.status === 'Active' ? 'green' : 'red'}
-                        className={isAdmin ? "cursor-pointer" : ""} 
+                        className={`!mr-0 ${isAdmin ? "cursor-pointer" : ""}`}
                         onClick={() => isAdmin && toggleStatus(t)}
                       >
                         {t.status}
@@ -1503,9 +1507,11 @@ export const TemplatesView: React.FC = () => {
                   </span>,
                 ]}
               >
-                <div className="h-20 flex flex-col justify-between">
-                  <div className="text-slate-500 dark:text-slate-400 text-xs overflow-hidden leading-relaxed max-h-12 mb-2">{t.description}</div>
-                  <div className="text-slate-600 dark:text-slate-300 text-xs font-semibold truncate">{t.departmentName}</div>
+                <div className="h-24 flex flex-col justify-between">
+                  {/* line-clamp-3 ends the third line with an ellipsis; a max-height
+                      crop instead slices the last line through the middle of a word. */}
+                  <div className="text-slate-500 dark:text-slate-400 text-xs leading-relaxed line-clamp-3 mb-2">{t.description}</div>
+                  <div className="text-slate-600 dark:text-slate-300 text-xs font-semibold truncate" title={t.departmentName}>{t.departmentName}</div>
                 </div>
               </Card>
             </Col>
