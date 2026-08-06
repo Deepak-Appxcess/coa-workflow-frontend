@@ -690,19 +690,26 @@ export const WorkflowsView: React.FC = () => {
     }
   };
 
-  // Open the edit modal pre-filled with the workflow's current scope.
+  // Open the edit modal. Fields are filled by the effect below — once the modal
+  // (and its Form) has mounted — so we never call setFieldsValue on an unmounted
+  // form (which warns "useForm not connected").
   const openEditWorkflow = (wf: Workflow) => {
-    const deptIds = (wf.departmentIds && wf.departmentIds.length)
-      ? wf.departmentIds
-      : (wf.departmentId ? [wf.departmentId] : []);
+    setEditingWorkflow(wf);
+  };
+
+  // Populate the edit form after the modal mounts.
+  useEffect(() => {
+    if (!editingWorkflow) return;
+    const deptIds = (editingWorkflow.departmentIds && editingWorkflow.departmentIds.length)
+      ? editingWorkflow.departmentIds
+      : (editingWorkflow.departmentId ? [editingWorkflow.departmentId] : []);
     editWorkflowForm.setFieldsValue({
-      name: wf.name,
-      meetingType: wf.meetingType,
+      name: editingWorkflow.name,
+      meetingType: editingWorkflow.meetingType,
       // Keep as strings so they match the Select option values (Department.id: string).
       departmentIds: deptIds.map(String),
     });
-    setEditingWorkflow(wf);
-  };
+  }, [editingWorkflow, editWorkflowForm]);
 
   // Persist name / meeting body / department scope for an existing workflow.
   const handleEditWorkflow = async (values: { name: string; departmentIds?: (string | number)[]; meetingType?: string }) => {
@@ -750,7 +757,8 @@ export const WorkflowsView: React.FC = () => {
           : (record.departmentName ? [record.departmentName] : []);
         const isPlanning = record.meetingType === 'Planning Commission';
         return (
-          <div className="flex items-start gap-3 min-w-0">
+          <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+          <div className="flex items-start gap-3 min-w-0 flex-1">
             <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-500 dark:text-indigo-400 flex items-center justify-center text-base shrink-0">
               <BranchesOutlined />
             </div>
@@ -807,52 +815,45 @@ export const WorkflowsView: React.FC = () => {
               </div>
             </div>
           </div>
+            <div className="flex flex-wrap lg:justify-end items-center gap-2 shrink-0 pl-12 lg:pl-0">
+              {isAdmin && (
+                <Button size="small" type="primary" ghost icon={<SettingOutlined />} onClick={() => setSelectedWorkflowIdForDesign(record.id)}>
+                  Designer
+                </Button>
+              )}
+              <Button size="small" icon={<NodeIndexOutlined />} onClick={() => setProgressWorkflowId(record.id)}>
+                Track Progress
+              </Button>
+              {isAdmin && (
+                <Dropdown
+                  trigger={['click']}
+                  menu={{
+                    items: [
+                      { key: 'edit', icon: <EditOutlined />, label: 'Edit workflow' },
+                      { type: 'divider' as const },
+                      { key: 'delete', icon: <DeleteOutlined />, label: 'Delete', danger: true },
+                    ],
+                    onClick: ({ key }) => {
+                      if (key === 'edit') openEditWorkflow(record);
+                      if (key === 'delete') {
+                        modal.confirm({
+                          title: 'Delete this workflow?',
+                          content: `"${record.name}" and its pipeline stages will be removed. This cannot be undone.`,
+                          okText: 'Delete',
+                          okButtonProps: { danger: true },
+                          onOk: () => handleDeleteWorkflow(record),
+                        });
+                      }
+                    },
+                  }}
+                >
+                  <Button size="small" icon={<MoreOutlined />} />
+                </Dropdown>
+              )}
+            </div>
+          </div>
         );
       }
-    },
-    {
-      title: 'Actions',
-      key: 'actions',
-      align: 'right' as const,
-      width: isAdmin ? 300 : 160,
-      render: (_: unknown, record: Workflow) => (
-        <div className="flex flex-wrap justify-end items-center gap-2">
-          {isAdmin && (
-            <Button size="small" type="primary" ghost icon={<SettingOutlined />} onClick={() => setSelectedWorkflowIdForDesign(record.id)}>
-              Designer
-            </Button>
-          )}
-          <Button size="small" icon={<NodeIndexOutlined />} onClick={() => setProgressWorkflowId(record.id)}>
-            Track Progress
-          </Button>
-          {isAdmin && (
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: [
-                  { key: 'edit', icon: <EditOutlined />, label: 'Edit workflow' },
-                  { type: 'divider' as const },
-                  { key: 'delete', icon: <DeleteOutlined />, label: 'Delete', danger: true },
-                ],
-                onClick: ({ key }) => {
-                  if (key === 'edit') openEditWorkflow(record);
-                  if (key === 'delete') {
-                    modal.confirm({
-                      title: 'Delete this workflow?',
-                      content: `"${record.name}" and its pipeline stages will be removed. This cannot be undone.`,
-                      okText: 'Delete',
-                      okButtonProps: { danger: true },
-                      onOk: () => handleDeleteWorkflow(record),
-                    });
-                  }
-                },
-              }}
-            >
-              <Button size="small" icon={<MoreOutlined />} />
-            </Dropdown>
-          )}
-        </div>
-      )
     }
   ];
 
@@ -869,7 +870,7 @@ export const WorkflowsView: React.FC = () => {
     <div className="space-y-6 animate-fadeIn">
       {selectedWf && isAdmin ? (
         <>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between flex-wrap gap-3">
             <Button icon={<ArrowLeftOutlined />} onClick={() => {
               setSelectedWorkflowIdForDesign(null);
               setActiveStageId(null);
@@ -962,7 +963,7 @@ export const WorkflowsView: React.FC = () => {
         </>
       ) : (
         <div className="space-y-6">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between flex-wrap gap-3">
             <div>
               <h2 className="text-xl font-bold m-0 text-slate-800 dark:text-slate-100">Workflow Approval Pipelines</h2>
               <p className="text-slate-500 dark:text-slate-400 text-sm m-0">Design, structure, and chain agenda approval procedures across legal, financial, and executive reviews using React Flow nodes.</p>

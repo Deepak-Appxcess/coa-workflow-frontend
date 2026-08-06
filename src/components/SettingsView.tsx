@@ -61,6 +61,17 @@ export const SettingsView: React.FC = () => {
   const [draft, setDraft] = useState<EditableSettings>(SETTING_DEFAULTS);
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
 
+  // Left-rail tabs cramp the content on small screens, so switch them to a
+  // horizontal top bar (with the panel taking the full width) under 768px.
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 768px)');
+    const sync = () => setNarrow(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
   const dirty = (Object.keys(draft) as (keyof EditableSettings)[]).some(k => draft[k] !== saved[k]);
 
   const load = useCallback(async () => {
@@ -184,10 +195,10 @@ export const SettingsView: React.FC = () => {
         {loading ? (
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : (
-          <Tabs defaultActiveKey="notifications" tabPlacement="start" items={[
+          <Tabs defaultActiveKey="notifications" tabPlacement={narrow ? 'top' : 'start'} items={[
             {
               key: 'notifications',
-              label: <span><BellOutlined /> Notification Rules</span>,
+              label: <span><BellOutlined /> {narrow ? 'Notifications' : 'Notification Rules'}</span>,
               children: (
                 <div className="space-y-5 pl-4 max-w-xl">
                   <div>
@@ -226,7 +237,7 @@ export const SettingsView: React.FC = () => {
             },
             {
               key: 'general',
-              label: <span><SlidersOutlined /> General Configuration</span>,
+              label: <span><SlidersOutlined /> {narrow ? 'General' : 'General Configuration'}</span>,
               children: (
                 <div className="space-y-5 pl-4 max-w-xl">
                   <div>
@@ -253,7 +264,7 @@ export const SettingsView: React.FC = () => {
             },
             {
               key: 'permissions',
-              label: <span><LockOutlined /> Roles & Permissions</span>,
+              label: <span><LockOutlined /> {narrow ? 'Roles' : 'Roles & Permissions'}</span>,
               children: (
                 <div className="space-y-4 pl-4">
                   <div className="flex items-start justify-between gap-3 flex-wrap">

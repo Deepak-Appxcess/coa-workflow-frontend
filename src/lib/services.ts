@@ -314,13 +314,23 @@ export const agendaApi = {
   list: (params?: { department_id?: number; status?: string; assigned_to_me?: boolean; search?: string }) =>
     request<Page<ApiAgendaSummary>>("/api/agenda", { query: { ...params, size: 200 } }),
   get: (id: number) => request<ApiAgendaDetail>(`/api/agenda/${id}`),
-  // Exact-layout accessible HTML of the item's PDF attachment(s): each page
-  // reproduced at its original coordinates as real, selectable text.
-  exactHtmlPath: (id: number, download = false) =>
-    `/api/agenda/${id}/exact-html${download ? "?download=1" : ""}`,
+  // Exact-layout accessible HTML of the item's whole continuous document (agenda
+  // body + attachments): each page reproduced at its original layout as
+  // selectable text.
+  exactHtmlPath: (id: number, download = false, view?: "reflow" | "exact") => {
+    const q = new URLSearchParams();
+    if (download) q.set("download", "1");
+    if (view) q.set("view", view);
+    const s = q.toString();
+    return `/api/agenda/${id}/exact-html${s ? `?${s}` : ""}`;
+  },
   // Cheap poll: is scanned-page OCR for this item still running in the background?
   exactHtmlStatus: (id: number) =>
     request<{ pending: boolean }>(`/api/agenda/${id}/exact-html/status`),
+  // Start OCR for the whole continuous document early (fire-and-forget) — called
+  // when the review board opens so the ADA preview is ready with no wait.
+  exactHtmlWarm: (id: number) =>
+    request<{ pending: boolean }>(`/api/agenda/${id}/exact-html/warm`),
   // Server-rendered PDF. With includeAttachments, each PDF attachment is appended
   // page-by-page after the agenda body (one continuous document).
   pdfBlob: (id: number, includeAttachments = false) =>

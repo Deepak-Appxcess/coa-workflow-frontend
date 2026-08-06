@@ -235,10 +235,10 @@ export default function Home() {
         />
       </Sider>
 
-      <Layout className="flex flex-col flex-1 min-h-0 overflow-hidden">
+      <Layout className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
         {/* Top Header */}
         <Header
-          className={`h-16 flex items-center justify-between px-6 border-b ${theme === 'dark'
+          className={`h-16 flex items-center justify-between px-3 sm:px-6 border-b ${theme === 'dark'
               ? 'bg-slate-950 border-slate-900'
               : 'bg-white border-slate-200'
             }`}
@@ -249,7 +249,7 @@ export default function Home() {
           {/* Global search — one bar across agendas, meetings, templates,
               workflows, departments and members. `leading-normal` stops the
               Header's 64px line-height from stretching the input. */}
-          <div className="flex-1 flex items-center justify-center px-6 min-w-0 leading-normal">
+          <div className="flex-1 flex items-center justify-center px-2 sm:px-6 min-w-0 leading-normal">
             <div className="w-full max-w-md">
               <GlobalSearch />
             </div>
@@ -322,10 +322,10 @@ export default function Home() {
 
         {/* Page Content View */}
         <Content
-          className={`p-6 overflow-y-auto ${theme === 'dark' ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+          className={`p-3 sm:p-6 overflow-x-hidden overflow-y-auto ${theme === 'dark' ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
             }`}
         >
-          <div className="max-w-7xl mx-auto">
+          <div className="max-w-7xl mx-auto min-w-0">
             {renderContent()}
           </div>
         </Content>

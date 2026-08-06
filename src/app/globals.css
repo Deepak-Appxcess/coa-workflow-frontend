@@ -418,3 +418,84 @@ body {
   .pipeline-conn-active { background: #10b981; }
 }
 
+/* --------------------------------------------------------------------------
+   Small-screen safety nets — keep the app usable on every device, down to the
+   narrowest phones (iPhone SE ~375px and foldable cover screens ~320px), not
+   just the generic "Responsive" width.
+   -------------------------------------------------------------------------- */
+
+/* antd dialogs default to a fixed 520px width, which overflows small phones.
+   Cap every modal to the viewport (desktop is unaffected — 520 < cap there),
+   and hug the edges a little less on tiny screens. */
+.ant-modal { max-width: calc(100vw - 16px); }
+@media (max-width: 480px) {
+  .ant-modal { margin: 8px auto !important; }
+}
+
+/* A wide table or diagram should scroll inside its own box, never widen the
+   page. antd tables already do this; this guards any raw <table> in previews. */
+@media (max-width: 640px) {
+  .ant-table-wrapper { overflow-x: auto; }
+}
+
+/* --------------------------------------------------------------------------
+   Professional polish — subtle, app-wide micro-details that make the product
+   feel considered. All additive and low-risk (no layout changes).
+   -------------------------------------------------------------------------- */
+
+/* Brand-tinted text selection instead of the OS default blue. */
+::selection { background: rgba(99, 102, 241, 0.22); }
+.dark ::selection { background: rgba(129, 140, 248, 0.30); }
+
+/* Ease the light/dark switch so the whole app cross-fades rather than snapping. */
+body { transition: background-color .3s ease, color .3s ease; }
+
+/* Accessible, on-brand keyboard focus ring — only for keyboard users, so mouse
+   clicks stay clean. Scoped to real interactive elements to avoid antd clashes. */
+a:focus-visible,
+button:focus-visible,
+.ant-btn:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid rgba(99, 102, 241, 0.55);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Smooth any shadow/elevation change on cards so hover states feel intentional. */
+.ant-card { transition: box-shadow .25s ease, transform .25s ease, border-color .25s ease; }
+
+/* Cards flagged as clickable lift gently on hover — a quiet cue they're actionable. */
+.ant-card.cursor-pointer:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.06);
+}
+.dark .ant-card.cursor-pointer:hover {
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body, .ant-card { transition: none; }
+  .ant-card.cursor-pointer:hover { transform: none; }
+}
+
+/* Skeleton shimmer — content-shaped placeholders while data loads, so the app
+   never flashes an empty/zeroed state. Use `.sk` on a sized element. */
+.sk {
+  position: relative;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.18);
+  border-radius: 8px;
+}
+.sk::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: skShimmer 1.4s infinite;
+}
+.dark .sk { background: rgba(148, 163, 184, 0.12); }
+.dark .sk::after { background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent); }
+@keyframes skShimmer { 100% { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .sk::after { animation: none; } }
+

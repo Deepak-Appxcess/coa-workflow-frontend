@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal, Switch } from 'antd';
 import type { UploadProps } from 'antd';
 import {
   PlusOutlined,
@@ -29,7 +29,8 @@ import {
   UserOutlined,
   PaperClipOutlined,
   MessageOutlined,
-  ProfileOutlined
+  ProfileOutlined,
+  SearchOutlined
 } from '@ant-design/icons';
 import { ResponsiveTable, CardField } from './ResponsiveTable';
 import { useApp } from '../context/AppContext';
@@ -231,39 +232,126 @@ export const AgendaView: React.FC = () => {
     [currentReviewItem]
   );
 
-  // Preview mode: the editable HTML document, or the server-merged continuous PDF
-  // (agenda pages + attachment PDF pages concatenated into one document).
+  // Preview mode: the editable HTML document, or the whole continuous document
+  // rendered as accessible, selectable HTML (agenda body + attachments).
   const [previewMode, setPreviewMode] = useState<'document' | 'merged'>('document');
-  const [mergedPdfUrl, setMergedPdfUrl] = useState<string | null>(null);
+  // Continuous view: false = exact PDF-like layout (selectable, OCR fills in scanned
+  // pages); true = reformatted ADA reading view. Toggled near "Agenda Content".
+  const [adaReading, setAdaReading] = useState(false);
+  const [mergedAdaHtml, setMergedAdaHtml] = useState<string | null>(null);
   const [loadingMerged, setLoadingMerged] = useState(false);
+  // Live "find in the preview" query — highlights matches inside the preview
+  // iframe only (not the surrounding app chrome).
+  const [previewSearch, setPreviewSearch] = useState('');
+  const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
   // Reset to the document view whenever a different agenda is opened.
-  useEffect(() => { setPreviewMode('document'); }, [currentReviewItem?.id]);
+  useEffect(() => { setPreviewMode('document'); setPreviewSearch(''); setAdaReading(false); }, [currentReviewItem?.id]);
 
-  // Fetch (and object-URL) the merged PDF when the merged view is selected.
+  // The moment an item opens, warm its accessible view in the background so the
+  // ADA preview (inline or in a new tab) is ready with no wait when clicked.
+  useEffect(() => {
+    if (!currentReviewItem) return;
+    agendaApi.exactHtmlWarm(Number(currentReviewItem.id)).catch(() => { /* best-effort */ });
+  }, [currentReviewItem?.id]);
+
+  // When Continuous PDF is selected, load the whole merged document into the frame
+  // as selectable HTML: the exact PDF-like layout by default, or the reformatted
+  // ADA reading view when toggled. Both keep text selectable.
   useEffect(() => {
     if (previewMode !== 'merged' || !currentReviewItem) return;
     let active = true;
-    let url: string | null = null;
     setLoadingMerged(true);
-    setMergedPdfUrl(null);
+    setMergedAdaHtml(null);
+    const id = Number(currentReviewItem.id);
+    const path = agendaApi.exactHtmlPath(id, false, adaReading ? 'reflow' : 'exact');
+    const load = async (): Promise<{ pending: boolean; html: string }> => {
+      const res = await fetch(`${API_BASE}${path}`, {
+        headers: tokenStore.access ? { Authorization: `Bearer ${tokenStore.access}` } : {},
+      });
+      if (!res.ok) {
+        let detail = `Could not build the accessible view (HTTP ${res.status})`;
+        try { detail = (await res.json()).detail || detail; } catch { /* not JSON */ }
+        throw new ApiError(res.status, detail);
+      }
+      return { pending: res.headers.get('X-OCR-Pending') === 'true', html: await res.text() };
+    };
     (async () => {
       try {
-        const blob = await agendaApi.pdfBlob(Number(currentReviewItem.id), true);
+        const first = await load();
         if (!active) return;
-        url = URL.createObjectURL(blob);
-        setMergedPdfUrl(url);
+        setMergedAdaHtml(first.html);
+        setLoadingMerged(false);
+        // Scanned attachment pages finish OCR in the background — swap in the
+        // fully-recognised version once it's ready.
+        let tries = 0;
+        while (active && first.pending && tries < 20) {
+          tries++;
+          await new Promise((r) => setTimeout(r, 8000));
+          if (!active) return;
+          try {
+            if (!(await agendaApi.exactHtmlStatus(id)).pending) {
+              const full = await load();
+              if (active) setMergedAdaHtml(full.html);
+              break;
+            }
+          } catch { /* keep polling */ }
+        }
       } catch (err) {
         if (active) {
-          message.error(err instanceof ApiError ? err.message : 'Could not build the merged PDF');
+          message.error(err instanceof ApiError ? err.message : 'Could not build the accessible view');
+          setLoadingMerged(false);
           setPreviewMode('document');
         }
-      } finally {
-        if (active) setLoadingMerged(false);
       }
     })();
-    return () => { active = false; if (url) URL.revokeObjectURL(url); };
-  }, [previewMode, currentReviewItem, message]);
+    return () => { active = false; };
+  }, [previewMode, adaReading, currentReviewItem, message]);
+
+  // Highlight `previewSearch` inside the preview iframe (both Document and
+  // Continuous views are same-origin srcDoc frames), using the CSS Custom
+  // Highlight API so nothing in the surrounding page is touched.
+  const highlightPreview = useCallback((query: string) => {
+    const iframe = previewIframeRef.current;
+    if (!iframe) return;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const win = iframe.contentWindow as any;
+    const doc = iframe.contentDocument;
+    if (!win || !doc || !doc.body || !win.CSS || !win.CSS.highlights || !win.Highlight) return;
+    win.CSS.highlights.delete('agenda-search');
+    const q = (query || '').trim().toLowerCase();
+    if (q.length < 2) return;
+    if (!doc.getElementById('__agenda_hl')) {
+      const st = doc.createElement('style');
+      st.id = '__agenda_hl';
+      st.textContent = '::highlight(agenda-search){ background:#fde047; color:#111; }';
+      (doc.head || doc.body).appendChild(st);
+    }
+    const ranges: Range[] = [];
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const text = (node.nodeValue || '').toLowerCase();
+      let i = text.indexOf(q);
+      while (i !== -1) {
+        try {
+          const r: Range = new win.Range();
+          r.setStart(node, i);
+          r.setEnd(node, i + q.length);
+          ranges.push(r);
+        } catch { /* skip */ }
+        i = text.indexOf(q, i + q.length);
+      }
+    }
+    if (ranges.length) {
+      win.CSS.highlights.set('agenda-search', new win.Highlight(...ranges));
+      try { (ranges[0].startContainer.parentElement as HTMLElement | null)?.scrollIntoView({ block: 'center' }); } catch { /* ignore */ }
+    }
+  }, []);
+
+  // Re-highlight when the query changes (the iframe's own onLoad handles re-highlight
+  // after content swaps).
+  useEffect(() => { highlightPreview(previewSearch); }, [previewSearch, highlightPreview]);
 
   // Download the server-rendered PDF (optionally with attachment pages appended
   // continuously after the agenda body), saving it as a file.
@@ -845,9 +933,18 @@ export const AgendaView: React.FC = () => {
     const status = currentReviewItem.status;
     return (
       <div className="space-y-6 animate-fadeIn">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between flex-wrap gap-3">
           <Button icon={<ArrowLeftOutlined />} onClick={() => setSelectedAgendaIdForReview(null)}>Back to Queue</Button>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Input
+              allowClear
+              size="middle"
+              prefix={<SearchOutlined className="text-slate-400" />}
+              placeholder="Find in preview…"
+              value={previewSearch}
+              onChange={(e) => setPreviewSearch(e.target.value)}
+              className="w-40 sm:w-52"
+            />
             <span className="text-sm font-medium text-slate-500 dark:text-slate-400">Current Status:</span>
             <Tag color={statusTagColor(status)} className="text-sm py-1 px-3 font-semibold">{status} ({currentReviewItem.currentStage})</Tag>
             <Dropdown
@@ -947,6 +1044,12 @@ export const AgendaView: React.FC = () => {
                       ]}
                     />
                   )}
+                  {previewMode === 'merged' && (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                      <Switch size="small" checked={adaReading} onChange={setAdaReading} />
+                      ADA reading view
+                    </span>
+                  )}
                   {previewMode === 'document' && (
                     <>
                       {translatingContent && <Spin size="small" />}
@@ -970,22 +1073,26 @@ export const AgendaView: React.FC = () => {
                 {previewMode === 'merged' ? (
                   loadingMerged ? (
                     <div className="flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-400" style={{ height: '600px' }}>
-                      <Spin /> <span className="text-xs">Merging agenda with attached PDF(s)…</span>
+                      <Spin /> <span className="text-xs">Preparing the accessible continuous document…</span>
                     </div>
-                  ) : mergedPdfUrl ? (
+                  ) : mergedAdaHtml ? (
                     <iframe
-                      title={`${currentReviewItem.title} merged document`}
-                      src={mergedPdfUrl}
+                      ref={previewIframeRef}
+                      title={`${currentReviewItem.title} continuous accessible document`}
+                      srcDoc={mergedAdaHtml}
+                      onLoad={() => highlightPreview(previewSearch)}
                       className="w-full border-none bg-white"
                       style={{ height: '720px' }}
                     />
                   ) : (
-                    <div className="flex items-center justify-center text-slate-400 dark:text-slate-400 text-xs" style={{ height: '600px' }}>Merged PDF unavailable.</div>
+                    <div className="flex items-center justify-center text-slate-400 dark:text-slate-400 text-xs" style={{ height: '600px' }}>Accessible view unavailable.</div>
                   )
                 ) : (
                   <iframe
+                    ref={previewIframeRef}
                     title={`${currentReviewItem.title} document`}
                     srcDoc={displayContent || renderedContent || '<p style="padding:24px;color:#94a3b8">No content.</p>'}
+                    onLoad={() => highlightPreview(previewSearch)}
                     className="w-full border-none bg-white"
                     style={{ height: '600px' }}
                   />

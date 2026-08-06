@@ -476,10 +476,13 @@ function withPreviewCanvas(doc: string, theme: 'light' | 'dark'): string {
   </style>`
     : `<style id="preview-canvas">
     html{background:${desk};padding:24px 16px;box-sizing:border-box;min-height:100%;}
-    body{background-color:#ffffff !important;max-width:860px;min-height:1086px;margin:0 auto !important;border-radius:10px;box-shadow:${shadow};box-sizing:border-box;
+    /* Fixed page width so the layout never reflows/overlaps; the script below
+       scales the whole page down to fit narrow screens (like zooming out a PDF). */
+    body{background-color:#ffffff !important;width:860px !important;min-height:1086px;margin:0 auto !important;border-radius:10px;box-shadow:${shadow};box-sizing:border-box;
       /* Dashed guides mark approximate PDF page boundaries (US letter ratio). */
       background-image:repeating-linear-gradient(to bottom, transparent 0, transparent 1084px, #cbd5e1 1084px, #cbd5e1 1086px) !important;}
-  </style>`;
+  </style>
+  <script id="preview-fit">(function(){var W=860;function fit(){var b=document.body;if(!b)return;var avail=document.documentElement.clientWidth-32;b.style.zoom=String(Math.min(1,avail/W));}window.addEventListener('resize',fit);window.addEventListener('DOMContentLoaded',fit);window.addEventListener('load',fit);setTimeout(fit,50);})();</script>`;
   if (/<\/head>/i.test(doc)) return doc.replace(/<\/head>/i, `${css}</head>`);
   if (/<head[^>]*>/i.test(doc)) return doc.replace(/<head[^>]*>/i, m => `${m}${css}`);
   if (/<html[^>]*>/i.test(doc)) return doc.replace(/<html[^>]*>/i, m => `${m}<head>${css}</head>`);

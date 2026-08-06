@@ -237,45 +237,21 @@ export const MediaManager: React.FC<Props> = ({ itemId, attachments, canEdit, on
                   <div className="text-[10px] text-slate-400 dark:text-slate-400">
                     <Tag className="m-0 mr-1">{att.kind}</Tag>
                     {att.size}
-                    {renderAccessibilityBadges(att)}
                   </div>
                 </div>
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 {isPdf(att) ? (
-                  <>
-                    {/* The file exactly as uploaded. */}
-                    <Button
-                      type="link"
-                      size="small"
-                      href={`${API_BASE}/api/agenda/public/published/attachments/${att.id}/original-pdf`}
-                      target="_blank"
-                    >
-                      Original PDF
-                    </Button>
-                    {/* Same pages, with a title, a declared language and text you can copy. */}
-                    <Button
-                      type="link"
-                      size="small"
-                      href={`${API_BASE}/api/agenda/public/published/attachments/${att.id}/accessible-pdf`}
-                      target="_blank"
-                      className="text-emerald-600 hover:text-emerald-500 font-bold"
-                    >
-                      ADA PDF
-                    </Button>
-                  </>
-                ) : (
-                  att.downloadUrl && <Button type="link" size="small" href={att.downloadUrl} target="_blank">Open</Button>
-                )}
-                {isPdf(att) && (
                   <Button
                     type="link"
                     size="small"
-                    onClick={() => setRemediatingAttachment(att)}
-                    className="text-indigo-600 hover:text-indigo-500 font-bold"
+                    href={`${API_BASE}/api/agenda/public/published/attachments/${att.id}/original-pdf`}
+                    target="_blank"
                   >
-                    Remediate
+                    View PDF
                   </Button>
+                ) : (
+                  att.downloadUrl && <Button type="link" size="small" href={att.downloadUrl} target="_blank">Open</Button>
                 )}
                 {canEdit && (
                   <Popconfirm title="Remove this file?" okText="Remove" okButtonProps={{ danger: true }} onConfirm={() => remove(att)}>

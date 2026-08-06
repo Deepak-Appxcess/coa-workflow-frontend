@@ -35,7 +35,8 @@ export const DepartmentsView: React.FC = () => {
     departments,
     selectedDeptIdForDetail,
     setSelectedDeptIdForDetail,
-    refreshData
+    refreshData,
+    loadingData
   } = useApp();
   const { user } = useAuth();
   // Only the Super Admin (system administrator) may CREATE departments.
@@ -430,13 +431,13 @@ export const DepartmentsView: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between flex-wrap gap-3">
+        <div className="min-w-0">
           <h2 className="text-xl font-bold m-0 text-slate-800 dark:text-slate-100">Municipal Departments</h2>
           <p className="text-slate-500 dark:text-slate-400 text-sm m-0">Create and manage departments, member rosters, and security permissions.</p>
         </div>
         {isSuperAdmin && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateDept}>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreateDept} className="shrink-0">
             Create Department
           </Button>
         )}
@@ -447,6 +448,7 @@ export const DepartmentsView: React.FC = () => {
           columns={deptColumns}
           dataSource={departments}
           rowKey="id"
+          loading={loadingData}
           pageSize={10}
           scrollX={760}
           emptyText="No departments yet."
