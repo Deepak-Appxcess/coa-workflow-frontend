@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Dropdown, Upload, Modal, Switch } from 'antd';
+import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Upload, Modal, Switch } from 'antd';
 import type { UploadProps } from 'antd';
 import {
   PlusOutlined,
@@ -22,15 +22,20 @@ import {
   FilePdfOutlined,
   Html5Outlined,
   YoutubeOutlined,
-  DownloadOutlined,
-  DownOutlined,
   InboxOutlined,
   CloseOutlined,
   UserOutlined,
   PaperClipOutlined,
   MessageOutlined,
-  ProfileOutlined,
-  SearchOutlined
+  SearchOutlined,
+  LinkOutlined,
+  EyeOutlined,
+  FileTextOutlined,
+  BranchesOutlined,
+  HistoryOutlined,
+  CommentOutlined,
+  SolutionOutlined,
+  TeamOutlined
 } from '@ant-design/icons';
 import { ResponsiveTable, CardField } from './ResponsiveTable';
 import { useApp } from '../context/AppContext';
@@ -60,7 +65,7 @@ export const AgendaView: React.FC = () => {
   const isCreator = user?.role === 'Creator';
   const isViewer = user?.role === 'Viewer';
   const todayStr = new Date().toISOString().slice(0, 10);
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
 
   // Whether this user may start a new agenda — driven by workflow configuration,
   // not by role alone. At least one visible workflow must be initiable by them:
@@ -868,7 +873,14 @@ export const AgendaView: React.FC = () => {
       render: (status: string) => <Tag color={statusTagColor(status)}>{status}</Tag>
     },
     { title: 'Stage', dataIndex: 'currentStage', key: 'currentStage', render: (stage: string) => <Tag color="blue">{stage}</Tag> },
-    { title: 'Due Date', dataIndex: 'dueDate', key: 'dueDate' },
+    {
+      // A date is one unit: without this the browser treats the hyphens in
+      // "2026-08-14" as break opportunities and splits it across two lines as
+      // soon as the column is squeezed (zooming in does exactly that).
+      title: 'Due Date', dataIndex: 'dueDate', key: 'dueDate', width: 130,
+      onHeaderCell: () => ({ className: 'whitespace-nowrap' }),
+      render: (d: string) => <span className="whitespace-nowrap">{d || '—'}</span>,
+    },
     {
       title: 'Actions', key: 'actions', width: 160,
       render: (_: unknown, record: AgendaItem) => agendaRowActions(record)
@@ -889,108 +901,243 @@ export const AgendaView: React.FC = () => {
       );
     }
     const status = currentReviewItem.status;
+    const canEditContent = (status === 'Draft' || status === 'Rejected')
+      && (isAdmin || (isCreator && currentReviewItem.createdBy === user?.name));
+    const canDeleteItem = isAdmin || (isCreator && currentReviewItem.createdBy === user?.name && status === 'Draft');
+
+    // Nothing is buried in a menu any more: every action on the item is a real
+    // button in the bar under the title, grouped by intent so the bar stays
+    // scannable and each group wraps as a unit instead of splitting mid-way.
+    type BarAction = {
+      key: string;
+      icon: React.ReactNode;
+      label: string;
+      hint: string;
+      onClick: () => void;
+      disabled?: boolean;
+      danger?: boolean;
+      primary?: boolean;
+      busy?: boolean;
+    };
+
+    const documentActions: BarAction[] = [
+      {
+        key: 'pdf:doc',
+        icon: <FilePdfOutlined />,
+        label: 'PDF',
+        hint: 'Download this agenda as a PDF (document only)',
+        onClick: () => downloadServerPdf(false),
+        primary: true,
+        busy: downloadingPdf,
+      },
+      {
+        key: 'pdf:continuous',
+        icon: <PaperClipOutlined />,
+        label: 'PDF + files',
+        hint: hasPdfAttachment
+          ? 'Download the PDF with the attached PDFs appended continuously'
+          : 'No PDF attachment to append yet',
+        onClick: () => downloadServerPdf(true),
+        disabled: !hasPdfAttachment,
+        busy: downloadingPdf && hasPdfAttachment,
+      },
+      {
+        key: 'pdf:print',
+        icon: <PrinterOutlined />,
+        label: 'Print',
+        hint: 'Quick print through the browser',
+        onClick: () => printAgendaDocument(displayContent || renderedContent || ''),
+      },
+      {
+        key: 'html:view',
+        icon: <LinkOutlined />,
+        label: 'Share link',
+        hint: 'Open a shareable link to the rendered PDF',
+        onClick: () => { openHtml(); },
+      },
+    ];
+
+    const accessibilityActions: BarAction[] = [
+      {
+        key: 'html:preview',
+        icon: <EyeOutlined />,
+        label: 'ADA preview',
+        hint: 'Open the accessible (ADA) HTML version in a new tab',
+        onClick: () => { previewAccessibleHtml(); },
+      },
+      {
+        key: 'html:download',
+        icon: <Html5Outlined />,
+        label: 'HTML file',
+        hint: 'Download the accessible (ADA) HTML file',
+        onClick: () => { downloadHtml(); },
+      },
+    ];
+
+    const manageActions: BarAction[] = [
+      ...(canEditContent ? [{
+        key: 'edit',
+        icon: <EditOutlined />,
+        label: status === 'Rejected' ? 'Revise content' : 'Edit content',
+        hint: status === 'Rejected' ? 'Fix the issues raised in the review' : 'Edit the agenda content',
+        onClick: openEditContent,
+      }] : []),
+      ...(canDeleteItem ? [{
+        key: 'delete',
+        icon: <DeleteOutlined />,
+        label: 'Delete',
+        hint: 'Delete this agenda item',
+        danger: true,
+        onClick: () => {
+          modal.confirm({
+            title: 'Delete this agenda item?',
+            content: currentReviewItem.title,
+            okText: 'Delete',
+            okButtonProps: { danger: true },
+            onOk: () => handleDelete(currentReviewItem.id),
+          });
+        },
+      }] : []),
+    ];
+
+    // One labelled cluster of the action bar. The buttons wrap inside their own
+    // group, so a narrow screen breaks the bar at group boundaries instead of
+    // overflowing — every action stays reachable at every width.
+    const actionGroup = (label: string, actions: BarAction[]) => (
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="hidden xl:inline text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 shrink-0">
+          {label}
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {actions.map(a => (
+            <Button
+              key={a.key}
+              title={a.hint}
+              icon={a.icon}
+              danger={a.danger}
+              disabled={a.disabled}
+              loading={a.busy}
+              type={a.primary ? 'primary' : 'default'}
+              onClick={a.onClick}
+            >
+              {a.label}
+            </Button>
+          ))}
+        </div>
+      </div>
+    );
+
+    // Facts strip under the title. Status/stage/due already live in the header,
+    // so these are the remaining provenance facts — no duplication.
+    const facts: { icon: React.ReactNode; label: string; value: string; accent?: string }[] = [
+      { icon: <FileTextOutlined />, label: 'Template', value: currentReviewItem.templateName || '—' },
+      { icon: <UserOutlined />, label: 'Created by', value: currentReviewItem.createdBy || '—' },
+      { icon: <ClockCircleOutlined />, label: 'Created on', value: currentReviewItem.createdAt || '—' },
+      { icon: <CalendarOutlined />, label: 'Due date', value: currentReviewItem.dueDate || '—', accent: 'text-rose-600 dark:text-rose-400' },
+    ];
+
+    // Card headings share one shape across the right-hand column.
+    const cardTitle = (icon: React.ReactNode, text: string) => (
+      <span className="flex items-center gap-2 text-sm font-bold leading-none">
+        <span className="text-indigo-500 dark:text-indigo-400 flex items-center">{icon}</span>
+        {text}
+      </span>
+    );
+
     return (
-      <div className="space-y-6 animate-fadeIn">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <Button icon={<ArrowLeftOutlined />} onClick={() => setSelectedAgendaIdForReview(null)}>Back to Queue</Button>
-          <div className="flex items-center gap-2 flex-wrap">
-            <Input
-              allowClear
-              size="middle"
-              prefix={<SearchOutlined className="text-slate-400" />}
-              placeholder="Find in preview…"
-              value={previewSearch}
-              onChange={(e) => setPreviewSearch(e.target.value)}
-              className="w-40 sm:w-52"
-            />
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">Current Status:</span>
-            <Tag color={statusTagColor(status)} className="text-sm py-1 px-3 font-semibold">{status} ({currentReviewItem.currentStage})</Tag>
-            <Dropdown
-              trigger={['click']}
-              menu={{
-                items: [
-                  {
-                    key: 'continuous',
-                    icon: <FilePdfOutlined />,
-                    label: 'PDF with attachments (continuous)',
-                    disabled: !hasPdfAttachment,
-                  },
-                  { key: 'doc', icon: <DownloadOutlined />, label: 'PDF (document only)' },
-                  { type: 'divider' as const },
-                  { key: 'print', icon: <PrinterOutlined />, label: 'Quick print (browser)' },
-                ],
-                onClick: ({ key }) => {
-                  if (key === 'print') printAgendaDocument(displayContent || renderedContent || '');
-                  else downloadServerPdf(key === 'continuous');
-                },
-              }}
+      <div className="space-y-4 animate-fadeIn">
+        {/* ── Review header: what this item is, then every action in plain sight.
+            Identity on top, action bar below — one baseline each, so nothing
+            jostles as buttons appear or disappear with permissions. ── */}
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+          <div className="flex items-center gap-3 px-3 sm:px-4 py-3">
+            <Button
+              icon={<ArrowLeftOutlined />}
+              onClick={() => setSelectedAgendaIdForReview(null)}
+              className="shrink-0"
             >
-              <Button type="dashed" icon={<FilePdfOutlined />} loading={downloadingPdf}>
-                Download PDF <DownOutlined />
-              </Button>
-            </Dropdown>
-            <Dropdown
-              menu={{
-                items: [
-                  { key: 'preview', icon: <Html5Outlined />, label: 'Preview accessible HTML (ADA)' },
-                  { key: 'download', icon: <DownloadOutlined />, label: 'Download HTML file' },
-                  { type: 'divider' as const },
-                  { key: 'view', icon: <FilePdfOutlined />, label: 'Open shareable link (PDF)' },
-                ],
-                onClick: ({ key }) => {
-                  if (key === 'preview') previewAccessibleHtml();
-                  else if (key === 'download') downloadHtml();
-                  else openHtml();
-                },
-              }}
-            >
-              <Button type="primary" ghost icon={<Html5Outlined />}>
-                HTML (ADA) <DownOutlined />
-              </Button>
-            </Dropdown>
-            {(status === 'Draft' || status === 'Rejected') && (isAdmin || (isCreator && currentReviewItem.createdBy === user?.name)) && (
-              <Button
-                type={status === 'Rejected' ? 'primary' : 'default'}
-                icon={<EditOutlined />}
-                onClick={openEditContent}
-                className={status === 'Rejected' ? 'bg-amber-500 hover:bg-amber-400 border-none' : ''}
+              Back
+            </Button>
+            <div className="min-w-0 flex-1">
+              <h2
+                className="m-0 text-base sm:text-lg font-bold leading-tight text-slate-800 dark:text-slate-100 truncate"
+                title={currentReviewItem.title}
               >
-                Edit Content
-              </Button>
-            )}
-            {(isAdmin || (isCreator && currentReviewItem.createdBy === user?.name && status === 'Draft')) && (
-              <Popconfirm title="Delete this agenda item?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(currentReviewItem.id)}>
-                <Button danger icon={<DeleteOutlined />}>Delete</Button>
-              </Popconfirm>
-            )}
+                {currentReviewItem.title}
+              </h2>
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-1 mt-1.5 leading-none">
+                <StatusBadge status={status} />
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 min-w-0">
+                  <BranchesOutlined className="text-slate-400 dark:text-slate-500" />
+                  <span className="truncate">{currentReviewItem.currentStage || 'No stage'}</span>
+                </span>
+                <span className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  <CalendarOutlined className="text-slate-400 dark:text-slate-500" />
+                  Due
+                  <span className="text-rose-600 dark:text-rose-400">{currentReviewItem.dueDate || '—'}</span>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Action bar — no menu, no hidden items. */}
+          <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-3 sm:px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+            {actionGroup('Document', documentActions)}
+            {actionGroup('Accessible', accessibilityActions)}
+            {manageActions.length > 0 && actionGroup('Manage', manageActions)}
           </div>
         </div>
 
         <Row gutter={[16, 16]}>
           <Col xs={24} lg={16}>
-            <Card title={currentReviewItem.title} variant="borderless" className="shadow-sm">
-              <div className="grid grid-cols-2 gap-4 bg-slate-50 dark:bg-slate-900 p-4 rounded-xl mb-6">
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">STATUS</span>
-                  <StatusBadge status={currentReviewItem.status} />
-                </div>
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">TEMPLATE USED</span>
-                  <span className="font-semibold">{currentReviewItem.templateName || '—'}</span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">CREATED BY</span>
-                  <span className="font-semibold">{currentReviewItem.createdBy} ({currentReviewItem.createdAt})</span>
-                </div>
-                <div>
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 block mb-1">DUE DATE</span>
-                  <span className="font-semibold text-rose-600 dark:text-rose-400">{currentReviewItem.dueDate}</span>
-                </div>
+            {/* No card title: the item's name is already the heading of the
+                toolbar above, and repeating it cost a full card header row. */}
+            <Card variant="borderless" className="shadow-sm">
+              {/* Facts strip — one row on a wide screen, 2×2 on a narrow one.
+                  Fixed cells with a shared label/value rhythm, so the values sit
+                  on one baseline instead of drifting with their text length. */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden mb-4">
+                {facts.map((f, i) => (
+                  <div
+                    key={f.label}
+                    className={`flex items-start gap-2 px-3 py-2.5 bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800
+                      ${i % 2 === 1 ? 'border-l' : ''} lg:border-l lg:first:border-l-0 ${i > 1 ? 'border-t lg:border-t-0' : ''}`}
+                  >
+                    <span className="mt-0.5 text-slate-400 dark:text-slate-500 shrink-0">{f.icon}</span>
+                    <span className="min-w-0">
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 leading-none mb-1.5">
+                        {f.label}
+                      </span>
+                      <span
+                        className={`block text-sm font-semibold truncate ${f.accent || 'text-slate-700 dark:text-slate-200'}`}
+                        title={f.value}
+                      >
+                        {f.value}
+                      </span>
+                    </span>
+                  </div>
+                ))}
               </div>
 
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <Divider titlePlacement="left" className="!flex-1 !min-w-[120px]">Agenda Content</Divider>
-                <Space size={6} align="center" wrap>
+              {/* Preview toolbar — heading left, every preview control right, all
+                  on one aligned row. Only the chrome around the document changed;
+                  the rendered document itself is untouched. */}
+              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 mb-3">
+                <h3 className="m-0 text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2 shrink-0">
+                  <FileTextOutlined className="text-indigo-500 dark:text-indigo-400" />
+                  Agenda Content
+                </h3>
+                <div className="flex flex-wrap items-center justify-end gap-2 min-w-0">
+                  <Input
+                    allowClear
+                    size="small"
+                    prefix={<SearchOutlined className="text-slate-400" />}
+                    placeholder="Find in document…"
+                    value={previewSearch}
+                    onChange={(e) => setPreviewSearch(e.target.value)}
+                    className="w-40 sm:w-48"
+                  />
                   {hasPdfAttachment && (
                     <Segmented
                       size="small"
@@ -1003,13 +1150,13 @@ export const AgendaView: React.FC = () => {
                     />
                   )}
                   {previewMode === 'merged' && (
-                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
                       <Switch size="small" checked={adaReading} onChange={setAdaReading} />
                       ADA reading view
                     </span>
                   )}
                   {previewMode === 'document' && (
-                    <>
+                    <span className="inline-flex items-center gap-2">
                       {translatingContent && <Spin size="small" />}
                       <Segmented
                         size="small"
@@ -1023,11 +1170,11 @@ export const AgendaView: React.FC = () => {
                           { label: '中文', value: 'ZH' },
                         ]}
                       />
-                    </>
+                    </span>
                   )}
-                </Space>
+                </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 shadow-inner mb-6 overflow-hidden bg-white relative">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 shadow-inner mb-4 overflow-hidden bg-white relative">
                 {previewMode === 'merged' ? (
                   loadingMerged ? (
                     <div className="flex flex-col items-center justify-center gap-2 text-slate-400 dark:text-slate-400" style={{ height: '600px' }}>
@@ -1057,7 +1204,15 @@ export const AgendaView: React.FC = () => {
                 )}
               </div>
 
-              <Divider titlePlacement="left">Media Manager ({currentReviewItem.attachments.length})</Divider>
+              <div className="flex items-center gap-2 mt-5 mb-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                <h3 className="m-0 text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                  <PaperClipOutlined className="text-indigo-500 dark:text-indigo-400" />
+                  Attachments &amp; Media
+                </h3>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                  {currentReviewItem.attachments.length}
+                </span>
+              </div>
               <MediaManager
                 itemId={currentReviewItem.id}
                 attachments={currentReviewItem.attachments}
@@ -1068,18 +1223,22 @@ export const AgendaView: React.FC = () => {
           </Col>
 
           <Col xs={24} lg={8}>
-            <div className="space-y-6">
+            <div className="space-y-4">
               {/* Draft → submit for review */}
               {(status === 'Draft' || status === 'Rejected') && (isAdmin || isCreator) && (
-                <Card title={status === 'Rejected' ? 'Fix & Re-submit' : 'Submit for Review'} variant="borderless" className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20">
+                <Card
+                  title={cardTitle(status === 'Rejected' ? <EditOutlined /> : <SendOutlined />, status === 'Rejected' ? 'Fix & Re-submit' : 'Submit for Review')}
+                  variant="borderless"
+                  className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20"
+                >
                   <div className="space-y-3">
                      {status === 'Rejected' && (
-                       <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 rounded-md px-2.5 py-2">
-                         This agenda was sent back. Edit the content to fix the issues, then re-submit.
-                         <Button size="small" type="primary" icon={<EditOutlined />} onClick={openEditContent} className="mt-2 bg-amber-500 hover:bg-amber-400 border-none block">Edit Content</Button>
+                       <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 rounded-lg px-3 py-2.5">
+                         <p className="m-0">This agenda was sent back. Edit the content to fix the issues, then re-submit.</p>
+                         <Button size="small" type="primary" icon={<EditOutlined />} onClick={openEditContent} className="mt-2 bg-amber-500 hover:bg-amber-400 border-none">Edit Content</Button>
                        </div>
                      )}
-                     <p className="text-xs text-slate-500 dark:text-slate-400">Choose the approval workflow and (optionally) tag specific reviewers.</p>
+                     <p className="text-xs text-slate-500 dark:text-slate-400 m-0">Choose the approval workflow and (optionally) tag specific reviewers.</p>
                      <Select
                        className="w-full"
                        placeholder="Select workflow"
@@ -1140,18 +1299,22 @@ export const AgendaView: React.FC = () => {
 
               {/* Under review → decision + tagging */}
               {status === 'Under Review' && isUserAssignedToCurrentStage && (
-                <Card title="Review Decision Panel" variant="borderless" className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20">
+                <Card title={cardTitle(<SolutionOutlined />, 'Review Decision')} variant="borderless" className="shadow-md ring-1 ring-indigo-200 dark:ring-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20">
                   <div className="space-y-4">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Provide feedback and record your decision. Advancement follows the stage&apos;s approval rule.</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 m-0">Provide feedback and record your decision. Advancement follows the stage&apos;s approval rule.</p>
                     <Input.TextArea placeholder="Approval note, rejection justification, or requested changes..." rows={4} value={newCommentsText} onChange={(e) => setNewCommentsText(e.target.value)} />
-                    <div className="flex flex-col gap-2 pt-1">
-                      <Button type="primary" icon={<CheckCircleOutlined />} loading={actionLoading} onClick={handleApprove} className="bg-emerald-600 hover:bg-emerald-500 border-none">Approve</Button>
-                      <Button type="dashed" icon={<ExclamationCircleOutlined />} loading={actionLoading} onClick={handleRequestChanges}>Request Changes</Button>
-                      <Button danger type="primary" icon={<CloseCircleOutlined />} loading={actionLoading} onClick={openRejectModal}>Reject &amp; send back</Button>
+                    {/* Full-width, equal-height decisions — one column, one edge. */}
+                    <div className="grid gap-2">
+                      <Button block type="primary" icon={<CheckCircleOutlined />} loading={actionLoading} onClick={handleApprove} className="bg-emerald-600 hover:bg-emerald-500 border-none">Approve</Button>
+                      <Button block type="dashed" icon={<ExclamationCircleOutlined />} loading={actionLoading} onClick={handleRequestChanges}>Request Changes</Button>
+                      <Button block danger type="primary" icon={<CloseCircleOutlined />} loading={actionLoading} onClick={openRejectModal}>Reject &amp; send back</Button>
                     </div>
                     <Divider className="!my-2" />
-                    <Select className="w-full" mode="multiple" placeholder="Tag more reviewers" value={reviewerIds} onChange={setReviewerIds} options={reviewPanelReviewerOptions ?? memberOptions} maxTagCount={2} />
-                    <Button block icon={<UsergroupAddOutlined />} loading={actionLoading} onClick={handleTag}>Tag Reviewers</Button>
+                    <div className="grid gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">Bring in more reviewers</span>
+                      <Select className="w-full" mode="multiple" placeholder="Tag more reviewers" value={reviewerIds} onChange={setReviewerIds} options={reviewPanelReviewerOptions ?? memberOptions} maxTagCount={2} />
+                      <Button block icon={<UsergroupAddOutlined />} loading={actionLoading} onClick={handleTag}>Tag Reviewers</Button>
+                    </div>
                   </div>
                 </Card>
               )}
@@ -1242,7 +1405,7 @@ export const AgendaView: React.FC = () => {
 
               {/* Pre-publish stage → let admins paste the recorded meeting link early */}
               {isAdmin && status === 'Under Review' && isAtPrePublishStage && (
-                <Card title="Recorded Meeting Link" variant="borderless" className="shadow-sm ring-1 ring-rose-200 dark:ring-rose-900/50">
+                <Card title={cardTitle(<YoutubeOutlined />, 'Recorded Meeting Link')} variant="borderless" className="shadow-sm ring-1 ring-rose-200 dark:ring-rose-900/50">
                   <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1"><YoutubeOutlined className="text-rose-500" /> YouTube link (shown on the public site)</label>
                   <Input
                     placeholder="https://www.youtube.com/watch?v=…"
@@ -1257,8 +1420,8 @@ export const AgendaView: React.FC = () => {
 
               {/* Approved → publish */}
               {status === 'Approved' && isAdmin && (
-                <Card title="Ready to Publish" variant="borderless" className="shadow-md ring-1 ring-emerald-200 dark:ring-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">All approvals are complete. Publish to the public record.</p>
+                <Card title={cardTitle(<CloudUploadOutlined />, 'Ready to Publish')} variant="borderless" className="shadow-md ring-1 ring-emerald-200 dark:ring-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 mt-0">All approvals are complete. Publish to the public record.</p>
                   <div className="mb-3">
                     <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1"><YoutubeOutlined className="text-rose-500" /> Recorded meeting link (YouTube)</label>
                     <Input
@@ -1280,19 +1443,19 @@ export const AgendaView: React.FC = () => {
 
               {/* Reviewers status */}
               {currentReviewItem.reviews && currentReviewItem.reviews.length > 0 && (
-                <Card title="Reviewer Decisions" variant="borderless" className="shadow-sm">
+                <Card title={cardTitle(<TeamOutlined />, 'Reviewer Decisions')} variant="borderless" className="shadow-sm">
                   <div className="space-y-2">
                     {currentReviewItem.reviews.map(r => (
-                      <div key={r.id} className="flex items-center justify-between text-xs">
-                        <span className="font-medium text-slate-700 dark:text-slate-300">{r.user.name}</span>
-                        <Tag color={r.decision === 'Approved' ? 'success' : r.decision === 'Rejected' ? 'error' : r.decision === 'Changes Requested' ? 'warning' : 'default'} className="m-0">{r.decision}</Tag>
+                      <div key={r.id} className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300 truncate">{r.user.name}</span>
+                        <Tag color={r.decision === 'Approved' ? 'success' : r.decision === 'Rejected' ? 'error' : r.decision === 'Changes Requested' ? 'warning' : 'default'} className="!m-0 shrink-0">{r.decision}</Tag>
                       </div>
                     ))}
                   </div>
                 </Card>
               )}
 
-              <Card title="Approval Trail & History" variant="borderless" className="shadow-sm">
+              <Card title={cardTitle(<HistoryOutlined />, 'Approval Trail & History')} variant="borderless" className="shadow-sm">
                 <Timeline
                   mode="start"
                   items={currentReviewItem.history.map(hist => {
@@ -1319,17 +1482,22 @@ export const AgendaView: React.FC = () => {
                 />
               </Card>
 
-              <Card title="Discussion" variant="borderless" className="shadow-sm">
-                <div className="space-y-4 max-h-64 overflow-y-auto pr-1 mb-3">
+              <Card
+                title={cardTitle(<CommentOutlined />, 'Discussion')}
+                extra={<span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">{currentReviewItem.comments.length}</span>}
+                variant="borderless"
+                className="shadow-sm"
+              >
+                <div className="space-y-3 max-h-64 overflow-y-auto pr-1 mb-3">
                   {currentReviewItem.comments.length > 0 ? (
                     currentReviewItem.comments.map(c => (
                       <div key={c.id} className="p-3 bg-slate-50 dark:bg-slate-900 rounded-lg border border-slate-100 dark:border-slate-800 text-xs">
-                        <div className="flex justify-between items-center mb-1">
-                          <span className="font-bold text-slate-800 dark:text-slate-200">{c.author}</span>
-                          <span className="text-[10px] text-slate-400 dark:text-slate-400">{c.date}</span>
+                        <div className="flex justify-between items-baseline gap-2 mb-1">
+                          <span className="font-bold text-slate-800 dark:text-slate-200 truncate">{c.author}</span>
+                          <span className="text-[10px] text-slate-400 dark:text-slate-400 shrink-0">{c.date}</span>
                         </div>
-                        <div className="text-[10px] text-indigo-500 mb-1">{c.role}</div>
-                        <div className="text-slate-600 dark:text-slate-400 italic">&quot;{c.text}&quot;</div>
+                        <div className="text-[10px] text-indigo-500 mb-1.5">{c.role}</div>
+                        <div className="text-slate-600 dark:text-slate-400 italic break-words">&quot;{c.text}&quot;</div>
                       </div>
                     ))
                   ) : (
@@ -1337,10 +1505,10 @@ export const AgendaView: React.FC = () => {
                   )}
                 </div>
                 {(status === 'Draft' || status === 'Under Review' || status === 'Approved') && !isViewer && (
-                  <div className="flex gap-2">
+                  <Space.Compact className="w-full">
                     <Input placeholder="Add a comment..." value={newCommentsText} onChange={e => setNewCommentsText(e.target.value)} onPressEnter={handleComment} />
-                    <Button onClick={handleComment} loading={actionLoading}>Post</Button>
-                  </div>
+                    <Button type="primary" icon={<SendOutlined />} onClick={handleComment} loading={actionLoading}>Post</Button>
+                  </Space.Compact>
                 )}
               </Card>
             </div>
@@ -1352,7 +1520,7 @@ export const AgendaView: React.FC = () => {
 
   // ---------------------------------------------------------------- List / board / create
   return (
-    <div className="space-y-6 animate-fadeIn">
+    <div className="space-y-4 animate-fadeIn">
       <style>{`
         /* Day cells are short once the month grid is fitted to the viewport, so the
            per-day overflow uses a hairline scrollbar instead of the chunky default. */
@@ -1361,36 +1529,31 @@ export const AgendaView: React.FC = () => {
         .cal-day-scroll::-webkit-scrollbar-thumb { background: rgba(100,116,139,.35); border-radius: 4px; }
         .cal-day-scroll::-webkit-scrollbar-track { background: transparent; }
       `}</style>
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm p-4 sm:p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <span className="hidden sm:flex items-center justify-center w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500 shrink-0">
-              <ProfileOutlined className="text-xl" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="text-lg sm:text-xl font-bold m-0 text-slate-800 dark:text-slate-100 leading-tight">Meeting Agendas Pipeline</h2>
-              <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm m-0 mt-0.5">Draft, track progress, review clauses, and authorize publication of official council agenda files.</p>
-            </div>
+      {/* Plain heading, no card chrome — same shape as Templates/Members/Workflows,
+          and it hands the ~90px the card used to take back to the board. */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-lg sm:text-xl font-bold m-0 text-slate-800 dark:text-slate-100 leading-tight">Meeting Agendas Pipeline</h2>
+          <p className="text-slate-500 dark:text-slate-400 text-xs sm:text-sm m-0">Draft, track progress, review clauses, and authorize publication of official council agenda files.</p>
+        </div>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 lg:shrink-0">
+          <div className="overflow-x-auto">
+            <Segmented
+              className="min-w-max"
+              value={viewMode === 'create' ? 'board' : viewMode}
+              onChange={(v) => setViewMode(v as 'board' | 'list' | 'calendar')}
+              options={[
+                { value: 'board', label: <span title="Pipeline Board">Pipeline Board</span>, icon: <AppstoreOutlined /> },
+                { value: 'list', label: <span title="Search Table">Search Table</span>, icon: <UnorderedListOutlined /> },
+                { value: 'calendar', label: <span title="Calendar">Calendar</span>, icon: <CalendarOutlined /> },
+              ]}
+            />
           </div>
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 lg:shrink-0">
-            <div className="overflow-x-auto">
-              <Segmented
-                className="min-w-max"
-                value={viewMode === 'create' ? 'board' : viewMode}
-                onChange={(v) => setViewMode(v as 'board' | 'list' | 'calendar')}
-                options={[
-                  { value: 'board', label: <span title="Pipeline Board">Pipeline Board</span>, icon: <AppstoreOutlined /> },
-                  { value: 'list', label: <span title="Search Table">Search Table</span>, icon: <UnorderedListOutlined /> },
-                  { value: 'calendar', label: <span title="Calendar">Calendar</span>, icon: <CalendarOutlined /> },
-                ]}
-              />
-            </div>
-            {canCreateAgenda && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={() => setViewMode('create')} className="w-full sm:w-auto shrink-0">
-                {isCityClerk && !isAdmin ? 'Request Agenda' : 'Create Agenda Item'}
-              </Button>
-            )}
-          </div>
+          {canCreateAgenda && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={() => setViewMode('create')} className="w-full sm:w-auto shrink-0">
+              {isCityClerk && !isAdmin ? 'Request Agenda' : 'Create Agenda Item'}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -1497,7 +1660,11 @@ export const AgendaView: React.FC = () => {
             const items = agendaItems.filter(item => item.status === col.status);
             return (
               <Col key={col.status} xs={20} sm={12} lg={5} style={{ flex: '1 0 0%', minWidth: '248px' }}>
-                <div className={`rounded-2xl border shadow-sm flex flex-col h-[620px] overflow-hidden ${col.col}`}>
+                {/* Height follows the window rather than a fixed 620px: the columns
+                    end at the fold and scroll internally, so a quiet column is not a
+                    block of dead space and a busy one does not push the page down.
+                    Offset = header + content padding + the heading row above. */}
+                <div className={`rounded-2xl border shadow-sm flex flex-col h-[calc(100vh-208px)] min-h-[340px] overflow-hidden ${col.col}`}>
                   <div className="flex justify-between items-center px-4 py-3 bg-white/60 dark:bg-slate-950/30 backdrop-blur-sm border-b border-black/5 dark:border-white/10">
                     <span className="flex items-center gap-2 font-bold text-sm text-slate-800 dark:text-slate-100">
                       <span className={`w-2.5 h-2.5 rounded-full ${col.dot}`} />
@@ -1531,8 +1698,10 @@ export const AgendaView: React.FC = () => {
                           <div className="flex flex-col gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-2">
                             <span className="flex items-center gap-1.5 truncate"><UserOutlined className="text-slate-400" /> {item.createdBy || '—'}</span>
                             <span className={`flex items-center gap-1.5 ${overdue ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}`}>
-                              <CalendarOutlined className={overdue ? 'text-rose-500' : 'text-slate-400'} />
-                              {item.dueDate ? (overdue ? `Overdue · ${item.dueDate}` : `Due ${item.dueDate}`) : 'No due date'}
+                              <CalendarOutlined className={`shrink-0 ${overdue ? 'text-rose-500' : 'text-slate-400'}`} />
+                              <span className="whitespace-nowrap">
+                                {item.dueDate ? (overdue ? `Overdue · ${item.dueDate}` : `Due ${item.dueDate}`) : 'No due date'}
+                              </span>
                             </span>
                           </div>
 
@@ -1570,7 +1739,7 @@ export const AgendaView: React.FC = () => {
                 </div>
                 <div className="mt-2 space-y-1">
                   <CardField label="Stage"><Tag color="blue" className="!mr-0">{item.currentStage}</Tag></CardField>
-                  <CardField label="Due">{item.dueDate || '—'}</CardField>
+                  <CardField label="Due"><span className="whitespace-nowrap">{item.dueDate || '—'}</span></CardField>
                   <CardField label="Template">{item.templateName}</CardField>
                   <CardField label="By">{item.createdBy}</CardField>
                 </div>

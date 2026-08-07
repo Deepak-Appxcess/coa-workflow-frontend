@@ -9,6 +9,7 @@ import {
   AppstoreOutlined,
   ArrowLeftOutlined,
   FileTextOutlined,
+  ApartmentOutlined,
   UserOutlined,
   CalendarOutlined,
   EditOutlined,
@@ -1003,6 +1004,13 @@ export const TemplatesView: React.FC = () => {
     if (t.html_layout) return 'HTML Layout';
     return `${t.fields.length} blocks`;
   };
+  // Colour carries the layout KIND, so the card grid stays scannable without a
+  // separate "Sections"/"HTML" tag competing with the name for header width.
+  const layoutTone = (t: Template): string => {
+    if (sectionCountOf(t) !== null) return 'text-blue-600 dark:text-blue-400';
+    if (t.html_layout) return 'text-purple-600 dark:text-purple-400';
+    return 'text-slate-500 dark:text-slate-400';
+  };
 
   // One implementation of the row controls for the table and its mobile cards.
   const templateRowActions = (record: Template) => (
@@ -1475,43 +1483,53 @@ export const TemplatesView: React.FC = () => {
             <Col key={t.id} xs={24} sm={12} lg={6} className="flex">
               <Card
                 className="w-full h-full flex flex-col hover:-translate-y-1 transition-all duration-300 shadow-sm hover:shadow-md"
-                styles={{ body: { flex: 1 } }}
-                title={
-                  <div className="flex items-center justify-between gap-2 flex-nowrap">
-                    <span className="font-semibold text-sm truncate min-w-0" title={t.name}>{t.name}</span>
-                    <Space size={4} className="shrink-0 flex-nowrap">
-                      {sectionCountOf(t) !== null
-                        ? <Tag color="geekblue" className="!mr-0">Sections</Tag>
-                        : t.html_layout && <Tag color="purple" className="!mr-0">HTML</Tag>}
-                      <Tag
-                        color={t.status === 'Active' ? 'green' : 'red'}
-                        className={`!mr-0 ${isAdmin ? "cursor-pointer" : ""}`}
-                        onClick={() => isAdmin && toggleStatus(t)}
-                      >
-                        {t.status}
-                      </Tag>
-                    </Space>
-                  </div>
+                styles={{ body: { flex: 1, display: 'flex', flexDirection: 'column', padding: 16 } }}
+                // title + extra (rather than one packed div) lets antd's own head
+                // flexbox do the work: the name takes the slack and truncates, the
+                // status tag keeps its natural width and never wraps below.
+                title={<span className="block truncate font-semibold text-sm" title={t.name}>{t.name}</span>}
+                extra={
+                  <Tag
+                    color={t.status === 'Active' ? 'green' : 'red'}
+                    className={`!mr-0 ${isAdmin ? 'cursor-pointer' : ''}`}
+                    onClick={() => isAdmin && toggleStatus(t)}
+                  >
+                    {t.status}
+                  </Tag>
                 }
-                actions={isAdmin ? [
-                  <span key="fields" className="text-xs text-slate-500 dark:text-slate-400">
-                    <FileTextOutlined /> {layoutLabel(t)}
-                  </span>,
-                  <EditOutlined key="edit" onClick={() => openEdit(t)} />,
-                  <Popconfirm key="del" title="Delete template?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(t)}>
-                    <DeleteOutlined className="text-rose-500" />
-                  </Popconfirm>,
-                ] : [
-                  <span key="fields" className="text-xs text-slate-500 dark:text-slate-400">
-                    <FileTextOutlined /> {layoutLabel(t)}
-                  </span>,
-                ]}
               >
-                <div className="h-24 flex flex-col justify-between">
-                  {/* line-clamp-3 ends the third line with an ellipsis; a max-height
-                      crop instead slices the last line through the middle of a word. */}
-                  <div className="text-slate-500 dark:text-slate-400 text-xs leading-relaxed line-clamp-3 mb-2">{t.description}</div>
-                  <div className="text-slate-600 dark:text-slate-300 text-xs font-semibold truncate" title={t.departmentName}>{t.departmentName}</div>
+                {/* Three lines tall whether the text fills them or not, so the meta
+                    block below starts on the same baseline on every card. */}
+                <div className="text-slate-500 dark:text-slate-400 text-xs leading-relaxed line-clamp-3 min-h-[3.65rem]">
+                  {t.description || <span className="italic text-slate-400 dark:text-slate-600">No description</span>}
+                </div>
+
+                {/* mt-auto pins this to the bottom of the body, so the footers line
+                    up across a row even when descriptions are different lengths. */}
+                <div className="mt-auto pt-3">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 min-w-0">
+                    <ApartmentOutlined className="text-slate-400 shrink-0" />
+                    <span className="truncate" title={t.departmentName}>{t.departmentName}</span>
+                  </div>
+                  {/* A flex row instead of antd's `actions`: that prop splits the
+                      footer into equal-width <li>s, so "16 sections" only got a third
+                      of the card and wrapped onto a second line. Here the label takes
+                      the leftover width on ONE line and the buttons stay pinned right;
+                      the fixed height keeps admin and read-only cards identical. */}
+                  <div className="mt-2.5 pt-2.5 h-9 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap min-w-0 ${layoutTone(t)}`}>
+                      <FileTextOutlined className="shrink-0" />
+                      <span className="truncate">{layoutLabel(t)}</span>
+                    </span>
+                    {isAdmin && (
+                      <span className="flex items-center shrink-0">
+                        <Button type="text" size="small" icon={<EditOutlined />} title="Edit template" onClick={() => openEdit(t)} />
+                        <Popconfirm title="Delete template?" okText="Delete" okButtonProps={{ danger: true }} onConfirm={() => handleDelete(t)}>
+                          <Button type="text" size="small" danger icon={<DeleteOutlined />} title="Delete template" />
+                        </Popconfirm>
+                      </span>
+                    )}
+                  </div>
                 </div>
               </Card>
             </Col>

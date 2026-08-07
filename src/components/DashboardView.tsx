@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useCallback } from 'react';
 import { Card, Row, Col, Table, Tag, Button, Timeline, Empty, Calendar, Space, Popconfirm, App } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import {
@@ -103,8 +103,8 @@ const PipelineTrack: React.FC<{
     : { text: 'Most recent', cls: 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-300' };
 
   return (
-    <div className="mb-7 last:mb-1">
-      <div className="flex items-center gap-2 mb-4">
+    <div className="mb-5 last:mb-0">
+      <div className="flex items-center gap-2 mb-3">
         <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-500">
           <BranchesOutlined />
         </span>
@@ -124,22 +124,22 @@ const PipelineTrack: React.FC<{
             ? 'bg-emerald-500 border-emerald-200 dark:border-emerald-900 text-white'
             : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700';
           return (
-            <div key={stage.id} className="pipeline-stop relative flex flex-col items-center shrink-0" style={{ width: 152, animationDelay: `${i * 70}ms` }}>
+            <div key={stage.id} className="pipeline-stop relative flex flex-col items-center shrink-0" style={{ width: 128, animationDelay: `${i * 70}ms` }}>
               {i < stages.length - 1 && (
                 <span
-                  className={`absolute top-[19px] h-1 rounded-full ${passed ? 'pipeline-conn-active' : 'bg-slate-200 dark:bg-slate-700'}`}
+                  className={`absolute top-[16px] h-1 rounded-full ${passed ? 'pipeline-conn-active' : 'bg-slate-200 dark:bg-slate-700'}`}
                   style={{ left: '50%', width: '100%', animationDelay: `${i * 0.22}s` }}
                 />
               )}
               <div
-                className={`relative z-10 w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold border-2 shadow-sm transition-transform duration-200 hover:scale-110 ${circleCls} ${active ? 'ring-4 ring-indigo-100 dark:ring-indigo-500/20 pipeline-stop-active' : ''}`}
+                className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center text-[13px] font-bold border-2 shadow-sm transition-transform duration-200 hover:scale-110 ${circleCls} ${active ? 'ring-[3px] ring-indigo-100 dark:ring-indigo-500/20 pipeline-stop-active' : ''}`}
               >
                 {active ? items.length : passed ? <CheckOutlined className="text-xs" /> : <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-slate-600" />}
               </div>
-              <div className={`text-[11px] font-semibold text-center mt-2 leading-tight px-1 line-clamp-2 ${active ? 'text-indigo-700 dark:text-indigo-300' : 'text-slate-500 dark:text-slate-400'}`}>
+              <div className={`text-[11px] font-semibold text-center mt-1.5 leading-tight px-1 line-clamp-2 ${active ? 'text-indigo-700 dark:text-indigo-300' : 'text-slate-500 dark:text-slate-400'}`}>
                 {stage.name}
               </div>
-              <div className="mt-2 w-full flex flex-col gap-1 px-1.5">
+              <div className="mt-1.5 w-full flex flex-col gap-1 px-1">
                 {items.slice(0, 3).map(a => (
                   <button
                     key={a.id}
@@ -202,44 +202,12 @@ const timeOfDay = (iso: string): string => {
 const ymd = (d: Date): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-// Animate a numeric KPI value up from its previous value (from 0 on first render).
-// Non-numeric values (e.g. "—" for an undefined approval rate) render as-is.
-const CountUp: React.FC<{ value: number | string; suffix?: string }> = ({ value, suffix = '' }) => {
-  const isNum = typeof value === 'number' && Number.isFinite(value);
-  const target = isNum ? (value as number) : 0;
-  const [display, setDisplay] = useState(0);
-  const fromRef = useRef(0);
-
-  useEffect(() => {
-    if (!isNum) return;
-    const reduce = typeof window !== 'undefined'
-      && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reduce) { setDisplay(target); fromRef.current = target; return; }
-    const from = fromRef.current;
-    const duration = 750;
-    const start = performance.now();
-    let raf = 0;
-    const tick = (now: number) => {
-      const t = Math.min(1, (now - start) / duration);
-      const eased = 1 - Math.pow(1 - t, 3); // easeOutCubic
-      setDisplay(Math.round(from + (target - from) * eased));
-      if (t < 1) raf = requestAnimationFrame(tick);
-      else fromRef.current = target;
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [target, isNum]);
-
-  return <>{isNum ? display : value}{suffix}</>;
-};
-
 // Content-shaped placeholder for a KPI tile while the dashboard data loads.
+// Same height as the real tile, so nothing jumps when the data lands.
 const KpiSkeleton: React.FC = () => (
-  <Card variant="borderless" className="h-full shadow-sm" styles={{ body: { padding: 16 } }}>
-    <div className="sk w-10 h-10 !rounded-xl mb-3" />
-    <div className="sk h-7 w-14 mb-2" />
-    <div className="sk h-3 w-24 mb-3" />
-    <div className="sk h-1.5 w-full" />
+  <Card variant="borderless" className="h-full shadow-sm" styles={{ body: { padding: '12px 14px' } }}>
+    <div className="sk h-3 w-20 mb-2" />
+    <div className="sk h-7 w-12" />
   </Card>
 );
 
@@ -415,19 +383,15 @@ export const DashboardView: React.FC = () => {
     setActiveModule('agenda');
   }, [setSelectedAgendaIdForReview, setActiveModule]);
 
-  const totalAgendas = agendaItems.length;
-  const pct = (n: number) => (totalAgendas ? Math.round((n / totalAgendas) * 100) : 0);
-  // `accent` colours the icon chip + progress bar; `progress` (0–100) shows a real
-  // fill for ratio metrics, while count metrics get a subtle decorative bar.
   const kpis = [
-    { title: 'Departments', value: departments.length, icon: <ApartmentOutlined />, accent: '#6366f1', module: 'departments' as const },
-    { title: 'Members', value: memberCount, icon: <TeamOutlined />, accent: '#8b5cf6', module: 'members' as const },
-    { title: 'Templates', value: templates.length, icon: <FileTextOutlined />, accent: '#06b6d4', module: 'templates' as const },
-    { title: 'Workflows', value: workflows.length, icon: <BranchesOutlined />, accent: '#0ea5e9', module: 'workflows' as const },
-    { title: 'Total Agendas', value: totalAgendas, icon: <ProfileOutlined />, accent: '#3b82f6', module: 'agenda' as const },
-    { title: 'Pending Reviews', value: pendingReviews, icon: <ClockCircleOutlined />, accent: '#f59e0b', progress: pct(pendingReviews), module: 'agenda' as const },
-    { title: 'Published', value: publishedAgendas, icon: <CheckCircleOutlined />, accent: '#10b981', progress: pct(publishedAgendas), module: 'agenda' as const },
-    { title: 'Approval Rate', value: approvalRate ?? '—', suffix: approvalRate !== null ? '%' : '', icon: <ThunderboltOutlined />, accent: '#f43f5e', progress: approvalRate ?? 0, module: 'reports' as const },
+    { title: 'Departments', value: departments.length, icon: <ApartmentOutlined className="text-indigo-500" />, module: 'departments' as const },
+    { title: 'Members', value: memberCount, icon: <TeamOutlined className="text-violet-500" />, module: 'members' as const },
+    { title: 'Templates', value: templates.length, icon: <FileTextOutlined className="text-cyan-500" />, module: 'templates' as const },
+    { title: 'Workflows', value: workflows.length, icon: <BranchesOutlined className="text-sky-500" />, module: 'workflows' as const },
+    { title: 'Total Agendas', value: agendaItems.length, icon: <ProfileOutlined className="text-blue-500" />, module: 'agenda' as const },
+    { title: 'Pending Reviews', value: pendingReviews, icon: <ClockCircleOutlined className="text-amber-500" />, color: pendingReviews > 0 ? '#f59e0b' : undefined, module: 'agenda' as const },
+    { title: 'Published', value: publishedAgendas, icon: <CheckCircleOutlined className="text-emerald-500" />, color: '#10b981', module: 'agenda' as const },
+    { title: 'Approval Rate', value: approvalRate ?? '—', suffix: approvalRate !== null ? '%' : '', icon: <ThunderboltOutlined className="text-rose-500" />, module: 'reports' as const },
   ];
 
   // The two bottom tables render one composite column per row: full title on the
@@ -474,28 +438,23 @@ export const DashboardView: React.FC = () => {
   ];
 
   return (
-    <div className="space-y-6 animate-fadeIn dashboard-root">
+    <div className="space-y-4 animate-fadeIn dashboard-root">
       <style>{`
-        .dashboard-root .ant-card-body { padding: 20px; }
-        .dashboard-root .ant-card-head { min-height: 48px; padding: 0 20px; }
-        .dashboard-root .ant-card-head-title { font-size: 13px; font-weight: 600; padding: 12px 0; }
+        .dashboard-root .ant-card-body { padding: 14px 16px; }
+        .dashboard-root .ant-card-head { min-height: 38px; padding: 0 16px; }
+        .dashboard-root .ant-card-head-title { font-size: 12px; font-weight: 600; padding: 9px 0; }
         .dashboard-root .dashboard-calendar .ant-picker-panel { border-top: 0; }
-        /* KPI tiles: the progress bar animates in from the left on render. */
-        .dashboard-root .kpi-card .ant-card-body { padding: 16px; }
-        .dashboard-root .kpi-bar { transform-origin: left; animation: kpiGrow .8s cubic-bezier(.22,.61,.36,1); }
-        @keyframes kpiGrow { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-        @media (prefers-reduced-motion: reduce) { .dashboard-root .kpi-bar { animation: none; } }
       `}</style>
 
       {/* Personal work queue — the first thing you see on login */}
       <Card
         variant="borderless"
         className="shadow-sm border-l-4 border-l-indigo-500 dark:bg-slate-900"
-        styles={{ body: { padding: 24 } }}
+        styles={{ body: { padding: 16 } }}
       >
         <div className="flex items-start justify-between flex-wrap gap-3">
           <div>
-            <h2 className="text-lg font-bold m-0 text-slate-800 dark:text-slate-100">{greeting}, {firstName} 👋</h2>
+            <h2 className="text-base font-bold m-0 text-slate-800 dark:text-slate-100">{greeting}, {firstName} 👋</h2>
             <p className="text-slate-500 dark:text-slate-400 text-xs m-0 mt-0.5">
               {myActionItems.length > 0
                 ? <>You have <span className="font-semibold text-amber-600 dark:text-amber-400">{myActionItems.length} item{myActionItems.length === 1 ? '' : 's'}</span> waiting for your review.</>
@@ -503,22 +462,22 @@ export const DashboardView: React.FC = () => {
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-amber-50 dark:bg-amber-500/10 border border-amber-100 dark:border-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors">
-              <div className="text-lg font-bold leading-none text-amber-600 dark:text-amber-400">{myActionItems.length}</div>
+            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-lg px-2.5 py-1 bg-amber-50 dark:bg-amber-500/10 border border-amber-100 dark:border-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors">
+              <div className="text-base font-bold leading-none text-amber-600 dark:text-amber-400">{myActionItems.length}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-700/80 dark:text-amber-300/70">Awaiting you</div>
             </button>
-            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
-              <div className="text-lg font-bold leading-none text-rose-600 dark:text-rose-400">{attentionItems.length}</div>
+            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-lg px-2.5 py-1 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
+              <div className="text-base font-bold leading-none text-rose-600 dark:text-rose-400">{attentionItems.length}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700/80 dark:text-rose-300/70">Due soon</div>
             </button>
             {myRejectedItems.length > 0 && (
-              <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
-                <div className="text-lg font-bold leading-none text-rose-700 dark:text-rose-300">{myRejectedItems.length}</div>
+              <button onClick={() => setActiveModule('agenda')} className="text-left rounded-lg px-2.5 py-1 bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 hover:bg-rose-100 dark:hover:bg-rose-500/20 transition-colors">
+                <div className="text-base font-bold leading-none text-rose-700 dark:text-rose-300">{myRejectedItems.length}</div>
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-rose-700/80 dark:text-rose-300/70">Sent back</div>
               </button>
             )}
-            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-xl px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
-              <div className="text-lg font-bold leading-none text-slate-600 dark:text-slate-300">{myDrafts}</div>
+            <button onClick={() => setActiveModule('agenda')} className="text-left rounded-lg px-2.5 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-100 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors">
+              <div className="text-base font-bold leading-none text-slate-600 dark:text-slate-300">{myDrafts}</div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">My drafts</div>
             </button>
           </div>
@@ -527,9 +486,9 @@ export const DashboardView: React.FC = () => {
         {myActionItems.length > 0 ? (
           <div className="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
             {(showAllActionItems ? myActionItems : myActionItems.slice(0, ACTION_PREVIEW_COUNT)).map(item => (
-              <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 py-2.5">
+              <div key={item.id} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 py-2">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-9 h-9 rounded-lg shrink-0 bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center">
+                  <div className="w-8 h-8 rounded-lg shrink-0 bg-amber-100 dark:bg-amber-500/20 text-amber-600 dark:text-amber-300 flex items-center justify-center">
                     <ClockCircleOutlined />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -576,8 +535,8 @@ export const DashboardView: React.FC = () => {
             </div>
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {myRejectedItems.slice(0, 5).map(item => (
-                <div key={item.id} className="flex items-center gap-3 py-2.5">
-                  <div className="w-9 h-9 rounded-lg shrink-0 bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 flex items-center justify-center">
+                <div key={item.id} className="flex items-center gap-3 py-2">
+                  <div className="w-8 h-8 rounded-lg shrink-0 bg-rose-100 dark:bg-rose-500/20 text-rose-600 dark:text-rose-300 flex items-center justify-center">
                     <CloseCircleOutlined />
                   </div>
                   <div className="flex-1 min-w-0">
@@ -603,60 +562,36 @@ export const DashboardView: React.FC = () => {
 
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
-          <h2 className="text-lg font-bold m-0 text-slate-800 dark:text-slate-100">Operations Dashboard</h2>
+          <h2 className="text-base font-bold m-0 text-slate-800 dark:text-slate-100">Operations Dashboard</h2>
           <p className="text-slate-500 dark:text-slate-400 text-xs m-0">Live analytics across departments, workflows, and approval activity.</p>
         </div>
         <Button size="small" icon={<HistoryOutlined />} onClick={() => setActiveModule('reports')}>View Full History</Button>
       </div>
 
-      {/* KPI cards — progressive tiles: coloured icon chip, big value, a % badge
-          for ratio metrics, and a progress bar (click to drill into the module) */}
-      <Row gutter={[16, 16]}>
+      {/* KPI tiles — label, value, icon. Click one to drill into its module. */}
+      <Row gutter={[12, 12]}>
         {loadingData
           ? Array.from({ length: kpis.length }).map((_, i) => (
               <Col key={`sk-${i}`} xs={12} sm={8} lg={6} xl={6}><KpiSkeleton /></Col>
             ))
           : kpis.map(k => {
           const clickable = !!k.module;
-          const hasProgress = typeof k.progress === 'number';
-          const fill = hasProgress ? Math.max(0, Math.min(100, k.progress as number)) : 100;
           return (
             <Col key={k.title} xs={12} sm={8} lg={6} xl={6}>
               <Card
                 variant="borderless"
                 onClick={clickable ? () => setActiveModule(k.module!) : undefined}
-                className={`kpi-card h-full shadow-sm transition-all duration-300 ${clickable ? 'cursor-pointer hover:shadow-lg hover:-translate-y-0.5' : ''}`}
-                styles={{ body: { padding: 16 } }}
+                className={`h-full shadow-sm transition-shadow duration-300 ${clickable ? 'cursor-pointer hover:shadow-md hover:ring-1 hover:ring-indigo-200 dark:hover:ring-indigo-800' : ''}`}
+                styles={{ body: { padding: '12px 14px' } }}
               >
-                <div className="flex items-start justify-between gap-2 mb-3">
-                  <span
-                    className="w-10 h-10 rounded-xl flex items-center justify-center text-lg shrink-0"
-                    style={{ background: `${k.accent}1f`, color: k.accent }}
-                  >
-                    {k.icon}
-                  </span>
-                  {hasProgress && (
-                    <span
-                      className="text-[11px] font-bold tabular-nums px-1.5 py-0.5 rounded-full"
-                      style={{ background: `${k.accent}14`, color: k.accent }}
-                    >
-                      {k.progress}%
-                    </span>
-                  )}
-                </div>
-                <div className="text-[26px] leading-8 font-extrabold text-slate-800 dark:text-slate-100">
-                  <CountUp value={k.value} suffix={k.suffix} />
-                </div>
-                <div className="text-[11px] uppercase tracking-wide text-slate-400 dark:text-slate-500 font-semibold mt-0.5 truncate">
-                  {k.title}
-                </div>
-                <div className="mt-3 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800/80 overflow-hidden">
-                  <div
-                    className="kpi-bar h-full rounded-full"
-                    style={hasProgress
-                      ? { width: `${fill}%`, background: k.accent }
-                      : { width: '100%', background: `linear-gradient(90deg, ${k.accent}, ${k.accent}00)`, opacity: 0.55 }}
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] uppercase tracking-wide text-slate-400 dark:text-slate-400 font-semibold truncate">{k.title}</div>
+                    <div className="text-[20px] leading-6 font-bold text-slate-800 dark:text-slate-100" style={{ color: k.color }}>
+                      {k.value}{k.suffix}
+                    </div>
+                  </div>
+                  <div className="text-base shrink-0 opacity-80">{k.icon}</div>
                 </div>
               </Card>
             </Col>
@@ -690,14 +625,14 @@ export const DashboardView: React.FC = () => {
             </div>
           </>
         ) : (
-          <div className="text-slate-400 dark:text-slate-400 text-sm py-10 text-center">
+          <div className="text-slate-400 dark:text-slate-400 text-sm py-6 text-center">
             No workflows have been set up yet.
           </div>
         )}
       </Card>
 
       {/* Recent activity timeline + department × status */}
-      <Row gutter={[20, 20]}>
+      <Row gutter={[12, 12]}>
         <Col xs={24} lg={8}>
           <Card
             title={
@@ -710,7 +645,7 @@ export const DashboardView: React.FC = () => {
             }
             variant="borderless"
             className="shadow-sm h-full flex flex-col"
-            styles={{ body: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 20 } }}
+            styles={{ body: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 14 } }}
             loading={loadingAudit}
             extra={selectedCalDay
               ? <a onClick={() => setSelectedCalDay(null)}>‹ Recent</a>
@@ -892,7 +827,7 @@ export const DashboardView: React.FC = () => {
       </Row>
 
       {/* Needs attention + pending review queue */}
-      <Row gutter={[20, 20]}>
+      <Row gutter={[12, 12]}>
         <Col xs={24} lg={12}>
           <Card
             title={<span><WarningOutlined className="mr-2 text-rose-500" />Needs Attention</span>}

@@ -96,13 +96,15 @@ export const ReportsView: React.FC = () => {
   // anything too wide is cut with an ellipsis, with the full text on hover.
   const columns = [
     {
+      // The one column that is never abbreviated: a timestamp cut short ("Aug 7,
+      // 2026, 08…") is useless, so it gets width enough for the full value and
+      // keeps its own nowrap instead of the shared ellipsis treatment.
       title: 'Action Date/Time',
       dataIndex: 'date',
       key: 'date',
-      width: 170,
-      ellipsis: true,
+      width: 215,
       render: (date: string) => (
-        <span className="text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap" title={date}>
+        <span className="text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap">
           <CalendarOutlined className="mr-1" /> {date}
         </span>
       )
@@ -254,7 +256,7 @@ export const ReportsView: React.FC = () => {
           rowKey="id"
           loading={loading}
           pageSize={15}
-          scrollX={1100}
+          scrollX={1150}
           tableClassName="audit-table"
           emptyText="No audit events matching criteria."
           renderCard={(e) => (

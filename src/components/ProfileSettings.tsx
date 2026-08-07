@@ -3,7 +3,8 @@
 import React, { useEffect, useState } from "react";
 import { Modal, Tabs, Form, Input, Button, Avatar, Upload, App, Tag } from "antd";
 import type { UploadProps } from "antd";
-import { UserOutlined, LockOutlined, PhoneOutlined, CameraOutlined, DeleteOutlined } from "@ant-design/icons";
+import { UserOutlined, LockOutlined, CameraOutlined, DeleteOutlined } from "@ant-design/icons";
+import { PhoneInput, validatePhone } from "./PhoneInput";
 import { useAuth } from "../context/AuthContext";
 import { filesApi, uploadToS3 } from "../lib/services";
 import { ApiError } from "../lib/api";
@@ -131,8 +132,8 @@ export const ProfileSettings: React.FC<{ open: boolean; onClose: () => void }> =
           <Input placeholder="Last name" />
         </Form.Item>
       </div>
-      <Form.Item name="phone" label="Phone number">
-        <Input prefix={<PhoneOutlined className="text-slate-400 dark:text-slate-400" />} placeholder="+1 (555) 123-4567" />
+      <Form.Item name="phone" label="Phone number" rules={[{ validator: validatePhone }]}>
+        <PhoneInput />
       </Form.Item>
 
       <div className="grid grid-cols-2 gap-3 mb-2">
