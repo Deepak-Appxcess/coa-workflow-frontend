@@ -22,6 +22,43 @@ export interface ApiUser {
   created_at: string;
 }
 
+/** How much of the org's data a user's reads are scoped to. Mirrors `rbac.py`. */
+export type DataScope = "all" | "department" | "assigned" | "published";
+
+export interface ApiPermissions {
+  role: string;
+  is_superuser: boolean;
+  department_id: number | null;
+  data_scope: DataScope;
+  /** Module keys this user may open (matches `ModuleType`). */
+  modules: string[];
+  /** Coarse capability flags, e.g. "agenda.create", "workflow.manage". */
+  capabilities: string[];
+}
+
+/** Server-computed dashboard tiles, already scoped to the caller's RBAC. */
+export interface ApiDashboardMetrics {
+  scope: DataScope;
+  total: number;
+  by_status: Record<string, number>;
+  draft: number;
+  under_review: number;
+  approved: number;
+  rejected: number;
+  published: number;
+  awaiting_my_action: number;
+  my_drafts: number;
+  sent_back_to_me: number;
+  overdue: number;
+  due_soon: number;
+  /** Live rate over actual review decisions; null until anyone has decided. */
+  approval_rate: number | null;
+  decisions: Record<string, number>;
+  decisions_total: number;
+  /** Mean depth of visible items through their workflow, 0-100. */
+  workflow_progress: number | null;
+}
+
 export interface ApiUserBrief {
   id: number;
   name: string;
@@ -160,6 +197,10 @@ export interface ApiAuditEntry {
   comment: string | null;
   user: ApiUserBrief | null;
   stage_id: number | null;
+  stage_name: string | null;
+  from_status: string | null;
+  to_status: string | null;
+  agenda_status: string | null;
   created_at: string;
 }
 
@@ -228,6 +269,10 @@ export const authApi = {
   verifyOtp: (email: string, code: string) =>
     request<LoginResponse>("/api/auth/verify-otp", { method: "POST", body: { email, code }, auth: false }),
   me: () => request<ApiUser>("/api/auth/me"),
+  // The server's own view of what this user may open and do. The UI gates itself
+  // against this rather than re-deriving rules from the role string, so a screen
+  // can never offer an action the API will refuse.
+  permissions: () => request<ApiPermissions>("/api/auth/permissions"),
   updateProfile: (body: { first_name?: string; last_name?: string; phone?: string | null; avatar_key?: string | null }) =>
     request<ApiUser>("/api/auth/me", { method: "PATCH", body }),
   setPassword: (new_password: string) =>
@@ -375,6 +420,10 @@ export const agendaApi = {
     request<ApiAgendaDetail>(`/api/agenda/${id}/request-changes`, { method: "POST", body: { comment } }),
   publish: (id: number) => request<ApiAgendaDetail>(`/api/agenda/${id}/publish`, { method: "POST" }),
   statusCounts: () => request<Record<string, number>>("/api/agenda/stats/status-counts"),
+  // Dashboard tiles computed server-side under the caller's RBAC scope. Counting
+  // client-side against the agenda list is what made a Creator's tiles report the
+  // whole organisation's totals.
+  dashboardMetrics: () => request<ApiDashboardMetrics>("/api/agenda/stats/dashboard"),
   auditLog: (params?: { department_id?: number; action?: string; search?: string; size?: number }) =>
     request<Page<ApiAuditEntry>>("/api/agenda/audit/log", { query: { size: 200, ...params } }),
 };

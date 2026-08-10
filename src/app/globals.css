@@ -438,6 +438,46 @@ body {
   .ant-table-wrapper { overflow-x: auto; }
 }
 
+/* A Segmented control with four or five options (view switchers, language
+   pickers, the History table/timeline toggle) is wider than a phone. Let it
+   scroll inside itself rather than stretching its row off-screen. */
+@media (max-width: 640px) {
+  .ant-segmented {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ant-segmented::-webkit-scrollbar { display: none; }
+  .ant-segmented .ant-segmented-group { flex-wrap: nowrap; }
+}
+
+/* Long unbroken strings — S3 keys, pasted URLs, agenda slugs — are the usual
+   cause of a page that scrolls sideways on a phone. Break them instead. */
+@media (max-width: 640px) {
+  .ant-card-body,
+  .ant-descriptions-item-content,
+  .ant-list-item { overflow-wrap: anywhere; }
+}
+
+/* Drawers default to 378px, which leaves almost nothing beside them on a small
+   screen. Cap them to most of the viewport. */
+@media (max-width: 640px) {
+  .ant-drawer-right .ant-drawer-content-wrapper,
+  .ant-drawer-left .ant-drawer-content-wrapper {
+    max-width: 92vw;
+  }
+}
+
+/* Date pickers overflow their trigger on narrow screens; keep the popup inside. */
+@media (max-width: 480px) {
+  .ant-picker-dropdown { max-width: calc(100vw - 16px); overflow-x: auto; }
+}
+
+/* Note: no `overflow-x: hidden` on html/body. It would turn them into scroll
+   containers and break the sticky sidebar. The app shell already clips sideways
+   overflow on the content column (see the Content wrapper in app/page.tsx), and
+   the rules above keep individual wide elements inside their own scrollers. */
+
 /* --------------------------------------------------------------------------
    Professional polish — subtle, app-wide micro-details that make the product
    feel considered. All additive and low-risk (no layout changes).

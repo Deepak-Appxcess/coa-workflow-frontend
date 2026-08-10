@@ -40,6 +40,8 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
+import { STATUS, statusOf } from '../lib/status';
 import { AgendaItem, ApprovalHistoryItem } from '../data/mockData';
 import { agendaApi, scheduleApi, ApiSchedule, mergeApi, MergeIncludeMode } from '../lib/services';
 import { agendaDetailAdapter } from '../lib/adapters';
@@ -326,53 +328,68 @@ const nodeTypes = {
 
 export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) => {
   const { workflows, agendaItems, departments, setActiveModule, setSelectedAgendaIdForReview, theme, refreshData } = useApp();
+  const { permissions } = useAuth();
   const { message } = App.useApp();
   const isDark = theme === 'dark';
   const workflow = workflows.find(w => w.id === workflowId);
 
   // Build the department lanes shown on the track.
-  //  1. If the workflow specifies a Department Scope (one or more departments), ONLY
-  //     those departments become lanes — they appear as the department nodes at the
-  //     initial stage.
-  //  2. Otherwise fall back to the union of every stage's assignedDepartments.
-  //  3. If still nothing is authorized, show ALL departments.
-  // Any department that already has an agenda in this workflow is always included so
-  // in-flight work is never hidden.
+  //
+  // This used to end in "if nothing is authorized, show ALL departments" — twice.
+  // Whether you hit that fallback depended on whether the workflow happened to
+  // have a department scope and whether the stage assignments resolved, so the
+  // same screen showed the whole organisation on one load and a handful of lanes
+  // on the next. There is no all-departments fallback any more: the lane set is
+  // the union of three explicit sources, then narrowed to the viewer's scope.
+  //
+  //  1. The workflow's own Department Scope, if it declares one.
+  //  2. Departments named by any of its stages.
+  //  3. Departments with an agenda in this workflow that the viewer can see —
+  //     `agendaItems` is RBAC-scoped by the server, so this is already role-correct
+  //     and in-flight work is never hidden from someone entitled to it.
   const flowDepartments = useMemo(() => {
     if (!workflow) return [];
 
-    // Workflow-level scope takes precedence.
-    const scopeIds = (workflow.departmentIds && workflow.departmentIds.length)
+    const scopeIds = ((workflow.departmentIds && workflow.departmentIds.length)
       ? workflow.departmentIds
-      : (workflow.departmentId ? [workflow.departmentId] : []);
+      : (workflow.departmentId ? [workflow.departmentId] : [])).map(String);
 
-    const authorizedIds = new Set<string>(scopeIds);
-    if (authorizedIds.size === 0) {
-      // No explicit scope → derive from what each stage authorizes.
-      workflow.stages.forEach(s =>
-        (s.assignedDepartments || []).forEach(d => { if (d.departmentId) authorizedIds.add(d.departmentId); })
-      );
+    const stageIds = new Set<string>();
+    workflow.stages.forEach(s =>
+      (s.assignedDepartments || []).forEach(d => { if (d.departmentId) stageIds.add(String(d.departmentId)); })
+    );
+
+    const activeIds = new Set(
+      agendaItems
+        .filter(a => String(a.workflowId) === String(workflowId))
+        .map(a => String(a.departmentId))
+    );
+
+    const lane = new Set<string>([...scopeIds, ...stageIds, ...activeIds]);
+
+    // An unscoped workflow with no stage assignments and no work in it yet: show
+    // the viewer's own lane so they can start, rather than every lane in the city.
+    const own = permissions?.department_id == null ? null : String(permissions.department_id);
+    if (lane.size === 0 && own) lane.add(own);
+
+    let result = departments.filter(d => lane.has(String(d.id)));
+
+    // Readers who don't have org-wide scope see only their own lane plus lanes
+    // where they can actually see work. Keeps the track consistent with every
+    // other number on screen.
+    if (permissions && permissions.data_scope !== 'all') {
+      const narrowed = result.filter(d => activeIds.has(String(d.id)) || (own && String(d.id) === own));
+      if (narrowed.length) result = narrowed;
     }
 
-    if (authorizedIds.size === 0) return departments; // no restriction → show every department
-
-    const activeDeptIds = new Set(
-      agendaItems.filter(a => a.workflowId === workflowId).map(a => a.departmentId)
-    );
-    const filtered = departments.filter(d => authorizedIds.has(d.id) || activeDeptIds.has(d.id));
-    // Never leave the track blank: if the authorized ids don't resolve to any loaded
-    // department, fall back to showing all departments.
-    if (filtered.length === 0) return departments;
-
-    // Order scoped departments first, in the order they were selected; any extra
-    // (active but out-of-scope) departments follow.
+    // Declared scope first, in the order it was configured; everything else after.
     const scopeOrder = new Map(scopeIds.map((id, i) => [id, i]));
-    return [...filtered].sort((a, b) => {
-      const ai = scopeOrder.has(a.id) ? scopeOrder.get(a.id)! : Number.MAX_SAFE_INTEGER;
-      const bi = scopeOrder.has(b.id) ? scopeOrder.get(b.id)! : Number.MAX_SAFE_INTEGER;
+    return [...result].sort((a, b) => {
+      const ai = scopeOrder.get(String(a.id)) ?? Number.MAX_SAFE_INTEGER;
+      const bi = scopeOrder.get(String(b.id)) ?? Number.MAX_SAFE_INTEGER;
       return ai - bi;
     });
-  }, [workflow, departments, agendaItems, workflowId]);
+  }, [workflow, departments, agendaItems, workflowId, permissions]);
 
   const [detailsById, setDetailsById] = useState<Record<string, AgendaItem>>({});
   const [schedules, setSchedules] = useState<ApiSchedule[]>([]);
@@ -550,6 +567,16 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
 
   const [progressView, setProgressView] = useState<'flow' | 'calendar'>('flow');
 
+  // ---- Calendar view state ------------------------------------------------ //
+  // The old calendar was a bare month grid: no month navigation of its own, no way
+  // to see a day's full list, no filtering, and unreadable on a narrow screen. It
+  // now has an explicit month header, a day panel, a status filter, and a Schedule
+  // (list) mode that is the automatic choice on small screens.
+  const [calMonth, setCalMonth] = useState<Dayjs>(() => dayjs());
+  const [calDay, setCalDay] = useState<string | null>(null);
+  const [calMode, setCalMode] = useState<'month' | 'schedule'>('month');
+  const [calStatusFilter, setCalStatusFilter] = useState<string>('All');
+
   // At-a-glance pipeline health for the summary bar.
   const statusSummary = useMemo(() => {
     const c: Record<string, number> = { 'Under Review': 0, Approved: 0, Rejected: 0, Published: 0, Draft: 0 };
@@ -557,10 +584,12 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
     return c;
   }, [activeTrips]);
 
-  // Agendas grouped by due date, for the calendar view.
-  const STATUS_DOT: Record<string, string> = {
-    'Under Review': '#f59e0b', Approved: '#10b981', Rejected: '#f43f5e', Published: '#6366f1', Draft: '#94a3b8',
-  };
+  // Status hues come from the shared descriptor table, so the calendar agrees with
+  // the dashboard tiles and History (it used to have its own map where Approved and
+  // Published were near-identical greens).
+  const STATUS_DOT: Record<string, string> = Object.fromEntries(
+    Object.entries(STATUS).map(([name, d]) => [name, d.color])
+  );
   // Each agenda appears on the calendar on BOTH its target meeting date (dueDate)
   // and its created date, so nothing is hidden when a due date isn't set.
   const agendasByDay = useMemo(() => {
@@ -594,6 +623,45 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
     const start = (asOfDate ?? dayjs()).startOf('week');
     return Array.from({ length: 7 }, (_, i) => start.add(i, 'day'));
   }, [asOfDate]);
+
+  // ---- Calendar derivations ----------------------------------------------- //
+  /** Entries for a day, after the status filter. */
+  const calEntriesFor = useCallback(
+    (key: string) => {
+      const all = agendasByDay[key] || [];
+      return calStatusFilter === 'All' ? all : all.filter(e => e.item.status === calStatusFilter);
+    },
+    [agendasByDay, calStatusFilter]
+  );
+
+  /** Every dated entry in the shown month, oldest first — powers Schedule mode. */
+  const calMonthEntries = useMemo(() => {
+    const prefix = calMonth.format('YYYY-MM');
+    return Object.keys(agendasByDay)
+      .filter(k => k.startsWith(prefix))
+      .sort()
+      .map(key => ({ key, entries: calEntriesFor(key) }))
+      .filter(g => g.entries.length > 0);
+  }, [agendasByDay, calMonth, calEntriesFor]);
+
+  /** Status counts across the shown month, for the header chips. */
+  const calMonthCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const prefix = calMonth.format('YYYY-MM');
+    Object.entries(agendasByDay).forEach(([key, entries]) => {
+      if (!key.startsWith(prefix)) return;
+      entries.forEach(e => {
+        if (e.kind !== 'meeting') return; // count each agenda once, on its meeting date
+        counts[e.item.status] = (counts[e.item.status] || 0) + 1;
+      });
+    });
+    return counts;
+  }, [agendasByDay, calMonth]);
+
+  const calMonthTotal = useMemo(
+    () => Object.values(calMonthCounts).reduce((a, b) => a + b, 0),
+    [calMonthCounts]
+  );
 
   const tripIds = activeTrips.map(t => t.item.id).join(',');
   useEffect(() => {
@@ -968,7 +1036,10 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
   );
 
   return (
-    <div className="space-y-3 animate-fadeIn h-[calc(100vh-118px)] flex flex-col">
+    // The 118px offset assumes the desktop header height. On phones the header
+    // wraps to two rows and the toolbar below it to three, so a viewport-locked
+    // height clipped the canvas; under `lg` the page scrolls normally instead.
+    <div className="space-y-3 animate-fadeIn flex flex-col min-h-[70vh] lg:h-[calc(100vh-118px)]">
       {/* Compact toolbar: navigation + identity + at-a-glance status counts */}
       <div className="flex items-center justify-between flex-wrap gap-x-4 gap-y-2 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -1103,50 +1174,231 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             .dark .agenda-cal .ant-picker-cell-selected .ant-picker-calendar-date { background: rgba(129,140,248,.18) !important; }
             .dark .agenda-cal .ant-picker-cell:not(.ant-picker-cell-in-view) .ant-picker-calendar-date-value { color: #475569; }
           `}</style>
+          {/* --- Header: month navigation, mode switch, status filter --------- */}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-3">
+            <div className="flex items-center gap-1">
+              <Button size="small" type="text" aria-label="Previous month" onClick={() => setCalMonth(m => m.subtract(1, 'month'))}>‹</Button>
+              <span className="text-sm font-bold text-slate-800 dark:text-slate-100 min-w-[130px] text-center tabular-nums">
+                {calMonth.format('MMMM YYYY')}
+              </span>
+              <Button size="small" type="text" aria-label="Next month" onClick={() => setCalMonth(m => m.add(1, 'month'))}>›</Button>
+              <Button
+                size="small"
+                onClick={() => { setCalMonth(dayjs()); setCalDay(dayjs().format('YYYY-MM-DD')); }}
+              >
+                Today
+              </Button>
+            </div>
+
+            <Segmented
+              size="small"
+              value={calMode}
+              onChange={(v) => setCalMode(v as 'month' | 'schedule')}
+              options={[
+                { label: 'Month', value: 'month' },
+                { label: 'Schedule', value: 'schedule' },
+              ]}
+            />
+
+            {/* Status filter as chips rather than a dropdown: on a board like this
+                the counts ARE the information, so they should be on screen. */}
+            <div className="flex items-center gap-1.5 flex-wrap ml-auto">
+              <button
+                onClick={() => setCalStatusFilter('All')}
+                className={`text-[10px] font-bold uppercase tracking-wide px-2 py-1 rounded-full border transition-colors ${
+                  calStatusFilter === 'All'
+                    ? 'bg-slate-800 text-white border-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                    : 'bg-transparent text-slate-500 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                }`}
+              >
+                All {calMonthTotal}
+              </button>
+              {Object.entries(STATUS).map(([name, d]) => {
+                const n = calMonthCounts[name] || 0;
+                if (!n) return null;
+                const on = calStatusFilter === name;
+                return (
+                  <button
+                    key={name}
+                    title={d.meaning}
+                    onClick={() => setCalStatusFilter(on ? 'All' : name)}
+                    className="text-[10px] font-bold uppercase tracking-wide px-2 py-1 rounded-full border transition-colors"
+                    style={{
+                      background: on ? d.color : `${d.color}14`,
+                      color: on ? '#fff' : d.color,
+                      borderColor: on ? d.color : `${d.color}40`,
+                    }}
+                  >
+                    {d.label} {n}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="inline-flex flex-wrap items-center gap-4 px-3 py-1.5 mb-3 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700 rounded-lg">
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-indigo-500" /> Meeting date (dot colored by status)</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full border-2 border-sky-400" /> Created date</span>
+            <span className="hidden sm:inline text-slate-400 dark:text-slate-500">Click a day to see everything scheduled on it</span>
           </div>
-          <Calendar
-            fullscreen
-            cellRender={(current: Dayjs, info) => {
-              if (info.type !== 'date') return info.originNode;
-              const entries = agendasByDay[current.format('YYYY-MM-DD')] || [];
-              if (!entries.length) return null;
-              return (
-                <div className="flex flex-col gap-0.5">
-                  {entries.slice(0, 4).map((e, i) => (
-                    <Popover
-                      key={`${e.item.id}-${e.kind}-${i}`}
-                      content={(
-                        <div className="text-xs">
-                          <div className="font-semibold text-slate-800 dark:text-slate-100">{e.item.title}</div>
-                          <div className="text-slate-500 dark:text-slate-400">{e.item.departmentName} · {e.item.status}</div>
-                          <div className="mt-0.5 text-[11px] font-semibold" style={{ color: e.kind === 'meeting' ? '#6366f1' : '#0ea5e9' }}>
-                            {e.kind === 'meeting' ? '📅 Meeting date' : '🆕 Created date'}
-                          </div>
-                        </div>
+
+          {/* --- Month grid (hidden on phones, where Schedule reads better) --- */}
+          {calMode === 'month' && (
+            <div className="hidden sm:block">
+              <Calendar
+                fullscreen
+                value={calMonth}
+                onSelect={(d, { source }) => {
+                  if (source === 'date') setCalDay(d.format('YYYY-MM-DD'));
+                  setCalMonth(d);
+                }}
+                headerRender={() => null}
+                cellRender={(current: Dayjs, info) => {
+                  if (info.type !== 'date') return info.originNode;
+                  const entries = calEntriesFor(current.format('YYYY-MM-DD'));
+                  if (!entries.length) return null;
+                  return (
+                    <div className="flex flex-col gap-0.5">
+                      {entries.slice(0, 3).map((e, i) => (
+                        <Popover
+                          key={`${e.item.id}-${e.kind}-${i}`}
+                          content={(
+                            <div className="text-xs max-w-[240px]">
+                              <div className="font-semibold text-slate-800 dark:text-slate-100 break-words">{e.item.title}</div>
+                              <div className="text-slate-500 dark:text-slate-400">
+                                {e.item.departmentName} · {statusOf(e.item.status).label}
+                              </div>
+                              <div className="mt-0.5 text-[11px] font-semibold" style={{ color: e.kind === 'meeting' ? '#6366f1' : '#0ea5e9' }}>
+                                {e.kind === 'meeting' ? '📅 Meeting date' : '🆕 Created date'}
+                              </div>
+                            </div>
+                          )}
+                        >
+                          <button
+                            onClick={(ev) => { ev.stopPropagation(); setSelectedAgenda(e.item); }}
+                            className="flex items-center gap-1.5 text-left w-full rounded-md px-1.5 py-[3px] bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            style={{ borderLeft: `3px solid ${e.kind === 'meeting' ? (STATUS_DOT[e.item.status] || '#94a3b8') : '#38bdf8'}` }}
+                          >
+                            {e.kind === 'meeting' ? (
+                              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: STATUS_DOT[e.item.status] || '#94a3b8' }} />
+                            ) : (
+                              <span className="w-1.5 h-1.5 rounded-full shrink-0 border border-sky-400 bg-transparent" title="Created date" />
+                            )}
+                            <span className="text-[10px] font-medium truncate text-slate-700 dark:text-slate-200">{e.item.title}</span>
+                          </button>
+                        </Popover>
+                      ))}
+                      {entries.length > 3 && (
+                        <span className="text-[9px] font-semibold text-indigo-500 pl-1">+{entries.length - 3} more</span>
                       )}
-                    >
-                      <button
-                        onClick={() => setSelectedAgenda(e.item)}
-                        className="flex items-center gap-1.5 text-left w-full rounded-md px-1.5 py-[3px] bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                        style={{ borderLeft: `3px solid ${e.kind === 'meeting' ? (STATUS_DOT[e.item.status] || '#94a3b8') : '#38bdf8'}` }}
-                      >
-                        {e.kind === 'meeting' ? (
-                          <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: STATUS_DOT[e.item.status] || '#94a3b8' }} />
-                        ) : (
-                          <span className="w-1.5 h-1.5 rounded-full shrink-0 border border-sky-400 bg-transparent" title="Created date" />
-                        )}
-                        <span className="text-[10px] font-medium truncate text-slate-700 dark:text-slate-200">{e.item.title}</span>
-                      </button>
-                    </Popover>
-                  ))}
-                  {entries.length > 4 && <span className="text-[9px] text-slate-400 pl-1">+{entries.length - 4} more</span>}
+                    </div>
+                  );
+                }}
+              />
+            </div>
+          )}
+
+          {/* --- Schedule list ------------------------------------------------
+              Rendered in both modes: it IS the Schedule mode, and in Month mode it
+              stays as the phone fallback (`sm:hidden`) because a 7-column grid of
+              multi-line cards is unreadable under ~640px. */}
+          {(
+            <div className={calMode === 'schedule' ? '' : 'sm:hidden'}>
+              {calMonthEntries.length === 0 ? (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={<span className="text-xs text-slate-400">Nothing scheduled in {calMonth.format('MMMM YYYY')}</span>}
+                />
+              ) : (
+                <div className="space-y-4">
+                  {calMonthEntries.map(({ key, entries }) => {
+                    const d = dayjs(key);
+                    const isToday = d.isSame(dayjs(), 'day');
+                    return (
+                      <div key={key} className="flex gap-3">
+                        {/* Date gutter — the anchor you scan down. */}
+                        <div
+                          className={`shrink-0 w-12 text-center rounded-lg py-1.5 ${
+                            isToday
+                              ? 'bg-indigo-500 text-white'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          <div className="text-[9px] font-bold uppercase tracking-wide opacity-70">{d.format('ddd')}</div>
+                          <div className="text-base font-bold leading-none tabular-nums">{d.format('D')}</div>
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                          {entries.map((e, i) => {
+                            const s = statusOf(e.item.status);
+                            return (
+                              <button
+                                key={`${e.item.id}-${e.kind}-${i}`}
+                                onClick={() => setSelectedAgenda(e.item)}
+                                className="w-full text-left rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-sm transition-all"
+                                style={{ borderLeftWidth: 3, borderLeftColor: e.kind === 'meeting' ? s.color : '#38bdf8' }}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 break-words min-w-0">
+                                    {e.item.title}
+                                  </span>
+                                  <span
+                                    title={s.meaning}
+                                    className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap"
+                                    style={{ background: `${s.color}1f`, color: s.color }}
+                                  >
+                                    {s.label}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                  <span>{e.kind === 'meeting' ? '📅 Meeting date' : '🆕 Created'}</span>
+                                  {e.item.departmentName && <span>· {e.item.departmentName}</span>}
+                                  {e.item.currentStage && <span>· {e.item.currentStage}</span>}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              );
-            }}
-          />
+              )}
+            </div>
+          )}
+
+          {/* --- Selected day panel ------------------------------------------- */}
+          {calDay && calMode === 'month' && (
+            <div className="hidden sm:block mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  {dayjs(calDay).format('dddd, D MMMM YYYY')}
+                </span>
+                <Button size="small" type="text" onClick={() => setCalDay(null)}>Clear</Button>
+              </div>
+              {calEntriesFor(calDay).length === 0 ? (
+                <div className="text-xs text-slate-400 dark:text-slate-500">Nothing scheduled on this day.</div>
+              ) : (
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  {calEntriesFor(calDay).map((e, i) => {
+                    const s = statusOf(e.item.status);
+                    return (
+                      <button
+                        key={`${e.item.id}-${e.kind}-${i}`}
+                        onClick={() => setSelectedAgenda(e.item)}
+                        className="text-left rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors"
+                        style={{ borderLeftWidth: 3, borderLeftColor: e.kind === 'meeting' ? s.color : '#38bdf8' }}
+                      >
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 break-words">{e.item.title}</div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                          {s.label} · {e.item.departmentName || '—'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </Card>
       )}
 

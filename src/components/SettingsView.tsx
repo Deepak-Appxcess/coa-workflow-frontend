@@ -39,15 +39,22 @@ const ROLE_COLUMNS = [
 type RoleKey = (typeof ROLE_COLUMNS)[number]['key'];
 type PermissionRow = { key: string; action: string; note?: string } & Record<RoleKey, boolean>;
 
+// Mirrors the capability matrix in `lib/rbac.ts`, which itself mirrors
+// `app/core/rbac.py`. If you change a capability, change it in all three — the
+// server is the one that enforces; these two are what the UI and this page show.
 const PERMISSIONS: PermissionRow[] = [
   { key: 'create', action: 'Create & edit agenda drafts', superAdmin: true, admin: true, deptAdmin: true, cityClerk: true, creator: true, reviewerApprover: false, viewer: false },
-  { key: 'review', action: 'Review, approve & reject stages', note: 'when assigned to the stage', superAdmin: true, admin: false, deptAdmin: true, cityClerk: true, creator: false, reviewerApprover: true, viewer: false },
-  { key: 'publish', action: 'Publish to the public record', superAdmin: true, admin: true, deptAdmin: false, cityClerk: true, creator: false, reviewerApprover: false, viewer: false },
+  // Every tick here is conditional: authorization is per stage, so any of these
+  // roles can review only where that stage names them. Only Super Admin bypasses it.
+  { key: 'review', action: 'Review, approve & reject stages', note: 'only where the workflow stage assigns them — a role never grants this on its own', superAdmin: true, admin: true, deptAdmin: true, cityClerk: true, creator: false, reviewerApprover: true, viewer: false },
+  { key: 'publish', action: 'Publish to the public record', superAdmin: true, admin: true, deptAdmin: true, cityClerk: false, creator: false, reviewerApprover: false, viewer: false },
   { key: 'templates', action: 'Manage templates & workflows', superAdmin: true, admin: true, deptAdmin: true, cityClerk: false, creator: false, reviewerApprover: false, viewer: false },
   { key: 'members', action: 'Manage department members', note: 'Dept Admin: own department only', superAdmin: true, admin: true, deptAdmin: true, cityClerk: false, creator: false, reviewerApprover: false, viewer: false },
   { key: 'departments', action: 'Create departments', superAdmin: true, admin: false, deptAdmin: false, cityClerk: false, creator: false, reviewerApprover: false, viewer: false },
   { key: 'settings', action: 'Change global settings (this page)', superAdmin: true, admin: true, deptAdmin: false, cityClerk: false, creator: false, reviewerApprover: false, viewer: false },
-  { key: 'view', action: 'View agendas, history & reports', superAdmin: true, admin: true, deptAdmin: true, cityClerk: true, creator: true, reviewerApprover: true, viewer: true },
+  { key: 'merge', action: 'Compile merged master agendas', superAdmin: true, admin: true, deptAdmin: false, cityClerk: true, creator: false, reviewerApprover: false, viewer: false },
+  { key: 'view', action: 'View agendas, history & reports', note: 'everyone — but scoped: see the row below', superAdmin: true, admin: true, deptAdmin: true, cityClerk: true, creator: true, reviewerApprover: true, viewer: true },
+  { key: 'scope', action: 'See every department’s agendas & history', note: 'others see only their department, or only what they authored / were assigned', superAdmin: true, admin: true, deptAdmin: false, cityClerk: true, creator: false, reviewerApprover: false, viewer: false },
 ];
 
 export const SettingsView: React.FC = () => {

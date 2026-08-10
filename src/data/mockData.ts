@@ -134,6 +134,10 @@ export interface AuditLogEntry {
   comment?: string;
   date: string;       // formatted for display
   timestamp: string;  // raw ISO, for reliable sorting
+  stageName?: string; // workflow stage the event happened on
+  fromStatus?: string; // status before this event (absent on legacy rows)
+  toStatus?: string;   // status after this event
+  agendaStatus?: string; // where the agenda stands now, for context
 }
 
 export interface AgendaItem {

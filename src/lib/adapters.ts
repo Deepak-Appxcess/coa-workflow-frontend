@@ -183,6 +183,10 @@ export const auditEntryAdapter = (a: ApiAuditEntry): AuditLogEntry => ({
   comment: a.comment || undefined,
   date: formatDate(a.created_at),
   timestamp: a.created_at,
+  stageName: a.stage_name || undefined,
+  fromStatus: a.from_status || undefined,
+  toStatus: a.to_status || undefined,
+  agendaStatus: a.agenda_status || undefined,
 });
 
 export const agendaSummaryAdapter = (a: ApiAgendaSummary): AgendaItem => ({

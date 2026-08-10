@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Layout, Menu, Button, Space, Avatar, Badge, Breadcrumb, Dropdown } from 'antd';
+import { Layout, Menu, Button, Space, Avatar, Badge, Breadcrumb, Dropdown, Drawer, Grid, Result } from 'antd';
 import {
   DashboardOutlined,
   ApartmentOutlined,
@@ -18,10 +18,13 @@ import {
   BellOutlined,
   UserOutlined,
   CheckCircleOutlined,
+  LockOutlined,
+  MenuOutlined,
   LogoutOutlined
 } from '@ant-design/icons';
 import { useApp, ModuleType } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { canOpenModule } from '../lib/rbac';
 import { meetingApi } from '../lib/services';
 import { PasswordSetupPrompt } from '../components/PasswordSetupPrompt';
 import { ProfileSettings } from '../components/ProfileSettings';
@@ -52,8 +55,17 @@ export default function Home() {
     selectedWorkflowIdForDesign,
     setSelectedWorkflowIdForDesign
   } = useApp();
-  const { user, logout } = useAuth();
+  const { user, permissions, logout } = useAuth();
   const [profileOpen, setProfileOpen] = React.useState(false);
+  const [navOpen, setNavOpen] = React.useState(false);
+
+  // Below `lg` the sidebar becomes a slide-over drawer instead of eating a third
+  // of a phone screen. `mounted` keeps the first client render matching the server
+  // one (antd's breakpoint hook reports nothing until it has measured).
+  const screens = Grid.useBreakpoint();
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => setMounted(true), []);
+  const isCompact = mounted && !screens.lg;
 
   // How a department knows: count of meeting invites still awaiting their approval.
   const [meetingInviteCount, setMeetingInviteCount] = React.useState(0);
@@ -80,60 +92,62 @@ export default function Home() {
     : '';
   const deptLabel = user?.is_superuser ? 'System Administrator' : user?.role;
 
-  const isAdmin = user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin' || user?.role === 'Department Admin';
-
-  // Sidebar Menu Items - dynamically filtered based on user permissions
-  const menuItems = [
+  // Every module the app has, in sidebar order. Which of them this user actually
+  // sees comes from the server's permission envelope — not from a role string
+  // compared inline, which is how `settings` and `departments` ended up gated on an
+  // ad-hoc `isAdmin` while `templates`, `workflows` and `merge` were gated on
+  // nothing at all.
+  const ALL_MENU_ITEMS: { key: ModuleType; icon: React.ReactNode; label: React.ReactNode }[] = [
+    { key: 'dashboard', icon: <DashboardOutlined />, label: 'Dashboard' },
+    { key: 'departments', icon: <ApartmentOutlined />, label: 'Departments' },
+    { key: 'members', icon: <TeamOutlined />, label: 'Members' },
+    { key: 'templates', icon: <FileTextOutlined />, label: 'Templates' },
+    { key: 'workflows', icon: <BranchesOutlined />, label: 'Workflows' },
+    { key: 'agenda', icon: <AuditOutlined />, label: 'Agenda Items' },
     {
-      key: 'dashboard',
-      icon: <DashboardOutlined />,
-      label: 'Dashboard',
+      key: 'meetings',
+      icon: <CalendarOutlined />,
+      label: meetingInviteCount > 0
+        ? <span className="flex items-center justify-between gap-2">Meetings<Badge count={meetingInviteCount} size="small" /></span>
+        : 'Meetings',
     },
-    ...(isAdmin ? [
-      {
-        key: 'departments',
-        icon: <ApartmentOutlined />,
-        label: 'Departments',
-      },
-      {
-        key: 'members',
-        icon: <TeamOutlined />,
-        label: 'Members',
-      }
-    ] : []),
-    {
-      key: 'templates',
-      icon: <FileTextOutlined />,
-      label: 'Templates',
-    },
-    {
-      key: 'workflows',
-      icon: <BranchesOutlined />,
-      label: 'Workflows',
-    },
-    {
-      key: 'agenda',
-      icon: <AuditOutlined />,
-      label: 'Agenda Items',
-    },
-    {
-      key: 'merge',
-      icon: <FileDoneOutlined />,
-      label: 'Merged Agenda Items',
-    },
-    {
-      key: 'reports',
-      icon: <HistoryOutlined />,
-      label: 'History',
-    },
-    ...(isAdmin ? [
-      {
-        key: 'settings',
-        icon: <SettingOutlined />,
-        label: 'Settings',
-      }
-    ] : []),
+    { key: 'merge', icon: <FileDoneOutlined />, label: 'Merged Agenda Items' },
+    { key: 'reports', icon: <HistoryOutlined />, label: 'History' },
+    { key: 'settings', icon: <SettingOutlined />, label: 'Settings' },
   ];
+
+  const menuItems = ALL_MENU_ITEMS.filter(i => canOpenModule(permissions, i.key));
+
+  const openModule = (key: string) => {
+    // Reset drilldowns when switching modules
+    setSelectedAgendaIdForReview(null);
+    setSelectedDeptIdForDetail(null);
+    setSelectedWorkflowIdForDesign(null);
+    setActiveModule(key as ModuleType);
+    setNavOpen(false);
+  };
+
+  const navMenu = (
+    <Menu
+      mode="inline"
+      selectedKeys={[activeModule]}
+      onClick={({ key }) => openModule(key)}
+      items={menuItems}
+      className="border-none mt-2"
+      style={{ background: 'transparent', borderInlineEnd: 'none' }}
+    />
+  );
+
+  const brand = (
+    <div className="h-16 flex items-center justify-center lg:justify-start gap-3 border-b border-slate-200 dark:border-slate-700 px-2 lg:px-4 bg-white dark:bg-slate-900">
+      <div className="flex flex-col justify-center text-left">
+        <img src="/label.png" alt="LRGVDC" className="h-7 object-contain dark:[filter:brightness(0)_invert(1)]" />
+        <span className="text-[9px] font-bold tracking-widest text-blue-700 dark:text-indigo-300 uppercase mt-0.5">
+          Work Flow Console
+        </span>
+      </div>
+    </div>
+  );
 
   // Helper to get breadcrumb path based on current state
   const getBreadcrumbs = () => {
@@ -158,8 +172,21 @@ export default function Home() {
     return crumbs;
   };
 
-  // Content Router
+  // Content Router. The hash drives `activeModule`, so this must re-check access:
+  // hiding a menu entry is presentation, not enforcement, and someone can always
+  // type `#settings`. (The API refuses regardless — this just avoids a screen full
+  // of failed requests.)
   const renderContent = () => {
+    if (permissions && !canOpenModule(permissions, activeModule)) {
+      return (
+        <Result
+          icon={<LockOutlined className="text-slate-300 dark:text-slate-600" />}
+          title="You don't have access to this section"
+          subTitle={`Your role (${permissions.role}) doesn't include the ${activeModule} module. Contact an administrator if you need it.`}
+          extra={<Button type="primary" onClick={() => openModule('dashboard')}>Back to dashboard</Button>}
+        />
+      );
+    }
     switch (activeModule) {
       case 'dashboard':
         return <DashboardView />;
@@ -193,47 +220,44 @@ export default function Home() {
       <ProfileSettings open={profileOpen} onClose={() => setProfileOpen(false)} />
 
 
-      {/* Sidebar Navigation */}
-      <Sider
-        width={240}
-        theme={theme === 'dark' ? 'dark' : 'light'}
-        className="shadow-md"
-        breakpoint="lg"
-        collapsedWidth="64"
-        style={{
-          height: '100vh',
-          position: 'sticky',
-          top: 0,
-          left: 0,
-          overflow: 'auto',
-          // Keep the sidebar on the app's slate palette instead of antd's default dark-sider color.
-          background: theme === 'dark' ? '#0f172a' : '#ffffff',
-          borderRight: theme === 'dark' ? '1px solid #1e293b' : '1px solid #e2e8f0',
-        }}
-      >
-        <div className="h-16 flex items-center justify-center lg:justify-start gap-3 border-b border-slate-200 dark:border-slate-700 px-2 lg:px-4 bg-white dark:bg-slate-900">
-          <div className="flex flex-col justify-center text-left">
-            <img src="/label.png" alt="LRGVDC" className="h-7 object-contain dark:[filter:brightness(0)_invert(1)]" />
-            <span className="text-[9px] font-bold tracking-widest text-blue-700 dark:text-indigo-300 uppercase mt-0.5">
-              Work Flow Console
-            </span>
-          </div>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[activeModule]}
-          onClick={({ key }) => {
-            // Reset drilldowns when switching modules
-            setSelectedAgendaIdForReview(null);
-            setSelectedDeptIdForDetail(null);
-            setSelectedWorkflowIdForDesign(null);
-            setActiveModule(key as ModuleType);
+      {/* Sidebar Navigation — a persistent rail on desktop, a slide-over on phones
+          and tablets so the content column keeps its full width. */}
+      {isCompact ? (
+        <Drawer
+          placement="left"
+          open={navOpen}
+          onClose={() => setNavOpen(false)}
+          width={264}
+          closable={false}
+          styles={{
+            body: { padding: 0, background: theme === 'dark' ? '#0f172a' : '#ffffff' },
+            header: { display: 'none' },
           }}
-          items={menuItems}
-          className="border-none mt-2"
-          style={{ background: 'transparent', borderInlineEnd: 'none' }}
-        />
-      </Sider>
+        >
+          {brand}
+          {navMenu}
+        </Drawer>
+      ) : (
+        <Sider
+          width={240}
+          theme={theme === 'dark' ? 'dark' : 'light'}
+          className="shadow-md"
+          collapsedWidth="64"
+          style={{
+            height: '100vh',
+            position: 'sticky',
+            top: 0,
+            left: 0,
+            overflow: 'auto',
+            // Keep the sidebar on the app's slate palette instead of antd's default dark-sider color.
+            background: theme === 'dark' ? '#0f172a' : '#ffffff',
+            borderRight: theme === 'dark' ? '1px solid #1e293b' : '1px solid #e2e8f0',
+          }}
+        >
+          {brand}
+          {navMenu}
+        </Sider>
+      )}
 
       <Layout className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
         {/* Top Header */}
@@ -243,8 +267,22 @@ export default function Home() {
               : 'bg-white border-slate-200'
             }`}
         >
-          {/* Breadcrumb path */}
-          <Breadcrumb items={getBreadcrumbs()} />
+          {/* Drawer toggle — only rendered where the sidebar has become a drawer. */}
+          {isCompact && (
+            <Button
+              type="text"
+              shape="circle"
+              aria-label="Open navigation"
+              icon={<MenuOutlined className="text-lg" />}
+              onClick={() => setNavOpen(true)}
+            />
+          )}
+
+          {/* Breadcrumb path. Truncates rather than wrapping so the header stays
+              one row on narrow screens. */}
+          <div className="min-w-0 shrink truncate">
+            <Breadcrumb items={getBreadcrumbs()} />
+          </div>
 
           {/* Global search — one bar across agendas, meetings, templates,
               workflows, departments and members. On phones it drops to its own

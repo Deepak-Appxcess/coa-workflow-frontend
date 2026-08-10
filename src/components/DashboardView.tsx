@@ -26,36 +26,29 @@ import {
   HistoryOutlined,
   WarningOutlined,
 } from '@ant-design/icons';
-import { useApp } from '../context/AppContext';
+import { useApp, ModuleType } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
-import { agendaApi } from '../lib/services';
+import { agendaApi, ApiDashboardMetrics } from '../lib/services';
 import { auditEntryAdapter } from '../lib/adapters';
 import { canActOnCurrentStage } from '../lib/stageAuth';
+import { canOpenModule, scopeDescription, scopeLabel } from '../lib/rbac';
+import { ACTION_COLOR, STATUS, actionPhrase, statusOf } from '../lib/status';
 import { AuditLogEntry, AgendaItem, Workflow } from '../data/mockData';
 
 // The personal work queue shows this many items up front; the rest sit behind
 // "View more" so the card stays short no matter how big the queue gets.
 const ACTION_PREVIEW_COUNT = 3;
 
-const STATUS_COLOR: Record<string, string> = {
-  Draft: '#9ca3af',
-  'Under Review': '#f59e0b',
-  Approved: '#10b981',
-  Rejected: '#ef4444',
-  Published: '#6366f1',
-};
-const ACTION_COLOR: Record<string, string> = {
-  Created: '#94a3b8',
-  Submitted: '#06b6d4',
-  Approved: '#10b981',
-  Rejected: '#ef4444',
-  'Changes Requested': '#f59e0b',
-  Advanced: '#3b82f6',
-  Published: '#6366f1',
-  Commented: '#a78bfa',
-};
+// Status hues come from the shared descriptor table so the dashboard, the review
+// board and History cannot drift apart (they had — "Approved" and "Published" were
+// the same green here, which is exactly what made the two indistinguishable).
+const STATUS_COLOR: Record<string, string> = Object.fromEntries(
+  Object.entries(STATUS).map(([name, d]) => [name, d.color])
+);
+
 const ACTION_ICON: Record<string, React.ReactNode> = {
   Created: <EditOutlined />,
+  Updated: <EditOutlined />,
   Submitted: <SendOutlined />,
   Approved: <CheckCircleOutlined />,
   Rejected: <CloseCircleOutlined />,
@@ -162,20 +155,6 @@ const PipelineTrack: React.FC<{
   );
 };
 
-const actionPhrase = (action: string): string => {
-  switch (action) {
-    case 'Created': return 'created';
-    case 'Submitted': return 'submitted';
-    case 'Approved': return 'approved';
-    case 'Rejected': return 'rejected';
-    case 'Changes Requested': return 'requested changes on';
-    case 'Advanced': return 'advanced';
-    case 'Published': return 'published';
-    case 'Commented': return 'commented on';
-    default: return action.toLowerCase();
-  }
-};
-
 const relativeTime = (iso: string): string => {
   const then = new Date(iso).getTime();
   if (Number.isNaN(then)) return '';
@@ -213,10 +192,15 @@ const KpiSkeleton: React.FC = () => (
 
 export const DashboardView: React.FC = () => {
   const { departments, templates, workflows, agendaItems, setActiveModule, setSelectedAgendaIdForReview, refreshData, loadingData } = useApp();
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const { message } = App.useApp();
   const [audit, setAudit] = useState<AuditLogEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(true);
+  // Tiles come from the server already filtered to this user's RBAC scope. The
+  // client used to count `agendaItems` itself, which was the whole organisation's
+  // list — so a Creator with 3 agendas read "7 pending".
+  const [metrics, setMetrics] = useState<ApiDashboardMetrics | null>(null);
+  const [loadingMetrics, setLoadingMetrics] = useState(true);
   const [actingId, setActingId] = useState<string | null>(null);
   // Collapsed by default: only ACTION_PREVIEW_COUNT items show until "View more".
   const [showAllActionItems, setShowAllActionItems] = useState(false);
@@ -250,10 +234,12 @@ export const DashboardView: React.FC = () => {
   }, [workflows, user, isAdmin]);
   const myRejectedItems = useMemo(() => agendaItems.filter(needsMyFix), [agendaItems, needsMyFix]);
 
-  const myDrafts = useMemo(
+  const localDrafts = useMemo(
     () => agendaItems.filter(i => i.status === 'Draft' && !!user?.name && i.createdBy === user.name).length,
     [agendaItems, user]
   );
+  // Prefer the server's count; fall back to the local list only while it loads.
+  const myDrafts = metrics?.my_drafts ?? localDrafts;
 
   const quickAct = useCallback(async (item: AgendaItem, kind: 'approve' | 'reject') => {
     setActingId(item.id);
@@ -280,6 +266,7 @@ export const DashboardView: React.FC = () => {
     (async () => {
       setLoadingAudit(true);
       try {
+        // Server-side scoped: this returns only events on agendas the user may read.
         const page = await agendaApi.auditLog({ size: 500 });
         if (!active) return;
         const rows = page.items
@@ -295,6 +282,24 @@ export const DashboardView: React.FC = () => {
     return () => { active = false; };
   }, []);
 
+  // Metrics reload alongside the agenda list, so a quick approve/reject from the
+  // work queue moves the tiles too instead of leaving them stale until refresh.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      setLoadingMetrics(true);
+      try {
+        const m = await agendaApi.dashboardMetrics();
+        if (active) setMetrics(m);
+      } catch {
+        if (active) setMetrics(null);
+      } finally {
+        if (active) setLoadingMetrics(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [agendaItems]);
+
   // ---- KPIs ----
   const memberCount = useMemo(() => {
     const ids = new Set<string>();
@@ -302,19 +307,14 @@ export const DashboardView: React.FC = () => {
     return ids.size;
   }, [departments]);
 
-  const countByStatus = useMemo(() => {
-    const c: Record<string, number> = {};
-    agendaItems.forEach(i => { c[i.status] = (c[i.status] || 0) + 1; });
-    return c;
-  }, [agendaItems]);
-
-  const pendingReviews = countByStatus['Under Review'] || 0;
-  const publishedAgendas = countByStatus['Published'] || 0;
-  const rejectedAgendas = countByStatus['Rejected'] || 0;
-  const approvalRate = useMemo(() => {
-    const decided = publishedAgendas + rejectedAgendas;
-    return decided > 0 ? Math.round((publishedAgendas / decided) * 100) : null;
-  }, [publishedAgendas, rejectedAgendas]);
+  // Every one of these is scoped by the server. `by_status` also drives the chips,
+  // so the tiles and the queues below can never report different totals.
+  const totalAgendas = metrics?.total ?? agendaItems.length;
+  const pendingReviews = metrics?.under_review ?? 0;
+  const approvedAgendas = metrics?.approved ?? 0;
+  const publishedAgendas = metrics?.published ?? 0;
+  const approvalRate = metrics?.approval_rate ?? null;
+  const workflowProgress = metrics?.workflow_progress ?? null;
 
   // ---- Agendas grouped by due date, for the calendar ----
   const agendasByDueDate = useMemo(() => {
@@ -350,10 +350,15 @@ export const DashboardView: React.FC = () => {
 
   const recentActivity = useMemo(() => audit.slice(0, 5), [audit]);
   const pendingItems = useMemo(() => agendaItems.filter(i => i.status === 'Under Review'), [agendaItems]);
+  // Approved is a *different* queue from pending, with a different next action
+  // (publish, not review). Showing them as separate lists is what makes the two
+  // states legible; a single "in progress" table hid the distinction entirely.
+  const approvedItems = useMemo(() => agendaItems.filter(i => i.status === 'Approved'), [agendaItems]);
 
-  // Road tracking: show EVERY agenda that's in a workflow, for all users, so anyone
-  // can see where each agenda is. Prefer in-flight agendas; if none are moving, fall
-  // back to the most recent agenda's pipeline instead of an empty message.
+  // Road tracking: every agenda in a workflow *that this user may see* — the list
+  // arrives RBAC-scoped from the server, so the track matches the tiles above it.
+  // Prefer in-flight agendas; if none are moving, fall back to the most recent
+  // agenda's pipeline instead of an empty message.
   const pipelineTracks = useMemo(() => {
     const withWorkflow = agendaItems.filter(a => !!a.workflowId);
     const inFlight = withWorkflow.filter(a => a.status !== 'Published');
@@ -383,34 +388,108 @@ export const DashboardView: React.FC = () => {
     setActiveModule('agenda');
   }, [setSelectedAgendaIdForReview, setActiveModule]);
 
+  // Org-level tiles (departments, members, templates, workflows) only mean anything
+  // to someone who can open those modules; for a Creator they were four numbers
+  // about parts of the system they cannot reach. Each is gated on the same
+  // permission that shows its sidebar entry.
   const kpis = [
-    { title: 'Departments', value: departments.length, icon: <ApartmentOutlined className="text-indigo-500" />, module: 'departments' as const },
-    { title: 'Members', value: memberCount, icon: <TeamOutlined className="text-violet-500" />, module: 'members' as const },
-    { title: 'Templates', value: templates.length, icon: <FileTextOutlined className="text-cyan-500" />, module: 'templates' as const },
-    { title: 'Workflows', value: workflows.length, icon: <BranchesOutlined className="text-sky-500" />, module: 'workflows' as const },
-    { title: 'Total Agendas', value: agendaItems.length, icon: <ProfileOutlined className="text-blue-500" />, module: 'agenda' as const },
-    { title: 'Pending Reviews', value: pendingReviews, icon: <ClockCircleOutlined className="text-amber-500" />, color: pendingReviews > 0 ? '#f59e0b' : undefined, module: 'agenda' as const },
-    { title: 'Published', value: publishedAgendas, icon: <CheckCircleOutlined className="text-emerald-500" />, color: '#10b981', module: 'agenda' as const },
-    { title: 'Approval Rate', value: approvalRate ?? '—', suffix: approvalRate !== null ? '%' : '', icon: <ThunderboltOutlined className="text-rose-500" />, module: 'reports' as const },
-  ];
+    canOpenModule(permissions, 'departments') && {
+      title: 'Departments', value: departments.length,
+      icon: <ApartmentOutlined className="text-indigo-500" />, module: 'departments' as const,
+    },
+    canOpenModule(permissions, 'members') && {
+      title: 'Members', value: memberCount,
+      icon: <TeamOutlined className="text-violet-500" />, module: 'members' as const,
+    },
+    canOpenModule(permissions, 'templates') && {
+      title: 'Templates', value: templates.length,
+      icon: <FileTextOutlined className="text-cyan-500" />, module: 'templates' as const,
+    },
+    canOpenModule(permissions, 'workflows') && {
+      title: 'Workflows', value: workflows.length,
+      icon: <BranchesOutlined className="text-sky-500" />, module: 'workflows' as const,
+    },
+    {
+      title: 'Total Agendas', value: totalAgendas,
+      hint: 'Every agenda in your scope, all statuses.',
+      icon: <ProfileOutlined className="text-blue-500" />, module: 'agenda' as const,
+    },
+    {
+      title: STATUS['Under Review'].label,
+      value: pendingReviews,
+      hint: STATUS['Under Review'].meaning,
+      icon: <ClockCircleOutlined style={{ color: STATUS['Under Review'].color }} />,
+      color: pendingReviews > 0 ? STATUS['Under Review'].color : undefined,
+      module: 'agenda' as const,
+    },
+    {
+      // Distinct hue, distinct icon and an explicit "awaiting publish" hint: this
+      // is the tile that used to be indistinguishable from Published.
+      title: STATUS.Approved.longLabel,
+      value: approvedAgendas,
+      hint: STATUS.Approved.meaning,
+      icon: <CheckOutlined style={{ color: STATUS.Approved.color }} />,
+      color: approvedAgendas > 0 ? STATUS.Approved.color : undefined,
+      module: 'agenda' as const,
+    },
+    {
+      title: STATUS.Published.label,
+      value: publishedAgendas,
+      hint: STATUS.Published.meaning,
+      icon: <CheckCircleOutlined style={{ color: STATUS.Published.color }} />,
+      color: STATUS.Published.color,
+      module: 'agenda' as const,
+    },
+    {
+      title: 'Approval Rate',
+      value: approvalRate ?? '—',
+      suffix: approvalRate !== null ? '%' : '',
+      hint: metrics
+        ? `${metrics.decisions['Approved'] ?? 0} approved of ${metrics.decisions_total} decisions recorded.`
+        : 'Share of review decisions that were approvals.',
+      icon: <ThunderboltOutlined className="text-rose-500" />, module: 'reports' as const,
+    },
+    {
+      title: 'Workflow Progress',
+      value: workflowProgress ?? '—',
+      suffix: workflowProgress !== null ? '%' : '',
+      hint: 'Average depth of your items through their workflow stages.',
+      icon: <BranchesOutlined className="text-fuchsia-500" />, module: 'workflows' as const,
+    },
+  ].filter(Boolean) as {
+    title: string; value: number | string; suffix?: string; hint?: string;
+    icon: React.ReactNode; color?: string; module?: ModuleType;
+  }[];
 
   // The two bottom tables render one composite column per row: full title on the
   // first line (wraps, never truncated), metadata stacked beneath, and the stage
   // tag / due date pinned to the right — so long agenda names always show in full.
-  const pendingColumns = [
+  // One column shape for both queues. The status chip carries the descriptor's own
+  // colour and hover text, so "Pending Review" and "Approved" never read alike.
+  const queueColumns = [
     {
       key: 'item', title: 'Agenda',
-      render: (_: unknown, r: AgendaItem) => (
-        <div className="min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <span className="font-semibold text-xs text-slate-800 dark:text-slate-200 leading-snug break-words min-w-0">{r.title}</span>
-            <Tag color="orange" style={{ marginInlineEnd: 0, flexShrink: 0 }}>{r.currentStage}</Tag>
+      render: (_: unknown, r: AgendaItem) => {
+        const s = statusOf(r.status);
+        return (
+          <div className="min-w-0">
+            <div className="flex items-start justify-between gap-2">
+              <span className="font-semibold text-xs text-slate-800 dark:text-slate-200 leading-snug break-words min-w-0">{r.title}</span>
+              <span
+                title={s.meaning}
+                className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full shrink-0 whitespace-nowrap"
+                style={{ background: `${s.color}1f`, color: s.color }}
+              >
+                {s.label}
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 flex items-center gap-1.5 flex-wrap">
+              {r.currentStage && <span className="font-medium text-slate-500 dark:text-slate-400">{r.currentStage}</span>}
+              <span>{r.departmentName}{r.createdBy ? ` · ${r.createdBy}` : ''}</span>
+            </div>
           </div>
-          <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-1">
-            {r.departmentName}{r.createdBy ? ` · ${r.createdBy}` : ''}
-          </div>
-        </div>
-      )
+        );
+      }
     },
   ];
 
@@ -561,38 +640,57 @@ export const DashboardView: React.FC = () => {
       </Card>
 
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <div>
+        <div className="min-w-0">
           <h2 className="text-base font-bold m-0 text-slate-800 dark:text-slate-100">Operations Dashboard</h2>
-          <p className="text-slate-500 dark:text-slate-400 text-xs m-0">Live analytics across departments, workflows, and approval activity.</p>
+          {/* Every number below is scoped. Saying so removes the ambiguity that made
+              a Creator read the org-wide pending count as their own. */}
+          <p className="text-slate-500 dark:text-slate-400 text-xs m-0 flex items-center gap-1.5 flex-wrap">
+            <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-500/10 rounded-full px-2 py-0.5 text-[10px] uppercase tracking-wide">
+              {scopeLabel(metrics?.scope ?? permissions?.data_scope)}
+            </span>
+            <span>{scopeDescription(metrics?.scope ?? permissions?.data_scope)}</span>
+          </p>
         </div>
         <Button size="small" icon={<HistoryOutlined />} onClick={() => setActiveModule('reports')}>View Full History</Button>
       </div>
 
-      {/* KPI tiles — label, value, icon. Click one to drill into its module. */}
+      {/* KPI tiles — label, value, icon, and a one-line meaning. Click one to drill
+          into its module. Two per row on phones, scaling up to four on desktop. */}
       <Row gutter={[12, 12]}>
-        {loadingData
-          ? Array.from({ length: kpis.length }).map((_, i) => (
-              <Col key={`sk-${i}`} xs={12} sm={8} lg={6} xl={6}><KpiSkeleton /></Col>
+        {(loadingData || loadingMetrics)
+          ? Array.from({ length: 8 }).map((_, i) => (
+              <Col key={`sk-${i}`} xs={12} sm={12} md={8} lg={6} xl={6}><KpiSkeleton /></Col>
             ))
           : kpis.map(k => {
           const clickable = !!k.module;
           return (
-            <Col key={k.title} xs={12} sm={8} lg={6} xl={6}>
+            <Col key={k.title} xs={12} sm={12} md={8} lg={6} xl={6}>
               <Card
                 variant="borderless"
                 onClick={clickable ? () => setActiveModule(k.module!) : undefined}
+                title={undefined}
                 className={`h-full shadow-sm transition-shadow duration-300 ${clickable ? 'cursor-pointer hover:shadow-md hover:ring-1 hover:ring-indigo-200 dark:hover:ring-indigo-800' : ''}`}
                 styles={{ body: { padding: '12px 14px' } }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[11px] uppercase tracking-wide text-slate-400 dark:text-slate-400 font-semibold truncate">{k.title}</div>
-                    <div className="text-[20px] leading-6 font-bold text-slate-800 dark:text-slate-100" style={{ color: k.color }}>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-[11px] uppercase tracking-wide text-slate-400 dark:text-slate-400 font-semibold leading-tight line-clamp-2"
+                      title={k.title}
+                    >
+                      {k.title}
+                    </div>
+                    <div className="text-[20px] leading-6 font-bold text-slate-800 dark:text-slate-100 mt-0.5" style={{ color: k.color }}>
                       {k.value}{k.suffix}
                     </div>
                   </div>
-                  <div className="text-base shrink-0 opacity-80">{k.icon}</div>
+                  <div className="text-base shrink-0 opacity-80 mt-0.5">{k.icon}</div>
                 </div>
+                {k.hint && (
+                  <div className="text-[10px] leading-snug text-slate-400 dark:text-slate-500 mt-1.5 line-clamp-2">
+                    {k.hint}
+                  </div>
+                )}
               </Card>
             </Col>
           );
@@ -815,10 +913,16 @@ export const DashboardView: React.FC = () => {
                 }}
               />
             </div>
+            {/* Legend doubles as the key to what each status actually means — hover
+                any chip for the sentence. */}
             <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 px-1">
-              {Object.entries(STATUS_COLOR).map(([label, color]) => (
-                <span key={label} className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: color }} /> {label}
+              {Object.entries(STATUS).map(([name, d]) => (
+                <span
+                  key={name}
+                  title={d.meaning}
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 cursor-help"
+                >
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: d.color }} /> {d.label}
                 </span>
               ))}
             </div>
@@ -853,19 +957,50 @@ export const DashboardView: React.FC = () => {
         </Col>
         <Col xs={24} lg={12}>
           <Card
-            title="Pending Review Queue"
+            title={
+              <span className="flex items-center gap-2">
+                <ClockCircleOutlined style={{ color: STATUS['Under Review'].color }} />
+                Review &amp; Publish Queues
+              </span>
+            }
             variant="borderless"
             className="shadow-sm h-full"
-            extra={<span className="text-[11px] text-slate-400 dark:text-slate-500">Click a row to review</span>}
+            extra={<span className="text-[11px] text-slate-400 dark:text-slate-500">Click a row to open</span>}
           >
+            {/* Two queues, never merged: pending items need a decision, approved
+                items need a publish. Different owner, different next click. */}
+            <div className="flex items-center gap-2 mb-1.5">
+              <span className="w-2 h-2 rounded-full" style={{ background: STATUS['Under Review'].color }} />
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {STATUS['Under Review'].label} ({pendingItems.length})
+              </span>
+              <span className="text-[10px] text-slate-400 dark:text-slate-500 truncate">— {STATUS['Under Review'].meaning}</span>
+            </div>
             <Table
-              columns={pendingColumns}
+              columns={queueColumns}
               dataSource={pendingItems}
               rowKey="id"
               size="small"
               showHeader={false}
-              pagination={{ pageSize: 5, hideOnSinglePage: true }}
-              locale={{ emptyText: 'No items pending review at this time.' }}
+              pagination={{ pageSize: 4, hideOnSinglePage: true }}
+              locale={{ emptyText: 'Nothing pending review.' }}
+              onRow={(r) => ({ onClick: () => openAgenda(r.id), className: 'cursor-pointer' })}
+            />
+
+            <div className="flex items-center gap-2 mt-4 mb-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <span className="w-2 h-2 rounded-full" style={{ background: STATUS.Approved.color }} />
+              <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {STATUS.Approved.longLabel} ({approvedItems.length})
+              </span>
+            </div>
+            <Table
+              columns={queueColumns}
+              dataSource={approvedItems}
+              rowKey="id"
+              size="small"
+              showHeader={false}
+              pagination={{ pageSize: 4, hideOnSinglePage: true }}
+              locale={{ emptyText: 'Nothing waiting to be published.' }}
               onRow={(r) => ({ onClick: () => openAgenda(r.id), className: 'cursor-pointer' })}
             />
           </Card>

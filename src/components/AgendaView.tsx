@@ -40,6 +40,7 @@ import {
 import { ResponsiveTable, CardField } from './ResponsiveTable';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { can } from '../lib/rbac';
 import { AgendaItem, WorkflowStage } from '../data/mockData';
 import { agendaApi, translateApi, filesApi, uploadToS3, downloadAuthedFile } from '../lib/services';
 import { ApiError, API_BASE, tokenStore } from '../lib/api';
@@ -47,6 +48,54 @@ import { MediaManager } from './MediaManager';
 import { ScheduleManager } from './ScheduleManager';
 import { buildAgendaDocument, printAgendaDocument, parseTemplateSections } from '../lib/agendaDocument';
 import { canActOnCurrentStage } from '../lib/stageAuth';
+
+// --------------------------------------------------------------------------- //
+// Continuous-document viewer persistence
+//
+// Building the continuous document (agenda body + every attachment, OCR'd) is
+// expensive, and the review board remounts on every navigation. These two caches
+// live outside the component so leaving the board and coming back restores the
+// same document, the same rendering, and the same place in it — instead of a
+// spinner and a jump to page one.
+// --------------------------------------------------------------------------- //
+
+/** Built HTML per `${agendaId}:${exact|reflow}`. Session-lifetime, in memory. */
+const CONTINUOUS_CACHE = new Map<string, string>();
+
+interface ViewerState {
+  previewMode?: 'document' | 'merged';
+  adaReading?: boolean;
+  search?: string;
+  /** Scroll offset per `${previewMode}:${exact|reflow}`. */
+  scroll?: Record<string, number>;
+}
+
+// sessionStorage rather than memory: a full page reload should also land you back
+// where you were, and the payload is a handful of numbers per agenda.
+const VIEWER_STATE_KEY = 'agendaflow:viewer';
+
+const readAllViewerState = (): Record<string, ViewerState> => {
+  if (typeof window === 'undefined') return {};
+  try {
+    return JSON.parse(window.sessionStorage.getItem(VIEWER_STATE_KEY) || '{}');
+  } catch {
+    return {};
+  }
+};
+
+const readViewerState = (agendaId: string): ViewerState | undefined =>
+  readAllViewerState()[agendaId];
+
+const writeViewerState = (agendaId: string, state: ViewerState): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    const all = readAllViewerState();
+    all[agendaId] = { ...all[agendaId], ...state };
+    window.sessionStorage.setItem(VIEWER_STATE_KEY, JSON.stringify(all));
+  } catch {
+    // Private mode or quota — the viewer still works, it just won't remember.
+  }
+};
 
 export const AgendaView: React.FC = () => {
   const {
@@ -59,11 +108,21 @@ export const AgendaView: React.FC = () => {
     loadAgendaDetail,
     refreshData,
   } = useApp();
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const isAdmin = user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin' || user?.role === 'Department Admin';
   const isCityClerk = user?.role === 'City Clerk';
   const isCreator = user?.role === 'Creator';
   const isViewer = user?.role === 'Viewer';
+  // Capability gates. Role name comparisons scattered through this file meant a
+  // City Clerk or Council Admin with every right to submit still saw no submit
+  // card, while "publish" was pinned to `isAdmin` regardless of configuration.
+  const mayCreate = can(permissions, 'agenda.create');
+  const mayPublish = can(permissions, 'agenda.publish');
+  const mayEditAny = can(permissions, 'agenda.edit_any');
+  const mayEditOwn = can(permissions, 'agenda.edit_own');
+  const mayDeleteAny = can(permissions, 'agenda.delete_any');
+  const mayDeleteOwnDraft = can(permissions, 'agenda.delete_own_draft');
+  const maySubmit = can(permissions, 'agenda.submit');
   const todayStr = new Date().toISOString().slice(0, 10);
   const { message, modal } = App.useApp();
 
@@ -75,6 +134,8 @@ export const AgendaView: React.FC = () => {
   //  - a workflow with no roles specified is open to anyone in scope.
   // Org admins and the City Clerk are exempt from the check.
   const canCreateAgenda = useMemo(() => {
+    // No create capability at all (Reviewer, Approver, Viewer) → never.
+    if (!mayCreate) return false;
     if (user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin') return true;
     if (user?.role === 'City Clerk') return true; // clerks file agenda requests
     const userDept = String(user?.department_id ?? '');
@@ -88,7 +149,7 @@ export const AgendaView: React.FC = () => {
       if (!roles.length) return true; // unrestricted workflow — anyone in scope
       return roles.includes(user?.role || '');
     });
-  }, [workflows, user]);
+  }, [workflows, user, mayCreate]);
 
   const [viewMode, setViewMode] = useState<'board' | 'list' | 'calendar' | 'create'>('board');
   // Month shown in the calendar view.
@@ -251,8 +312,25 @@ export const AgendaView: React.FC = () => {
   const [previewSearch, setPreviewSearch] = useState('');
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
 
-  // Reset to the document view whenever a different agenda is opened.
-  useEffect(() => { setPreviewMode('document'); setPreviewSearch(''); setAdaReading(false); }, [currentReviewItem?.id]);
+  // Restore the viewer exactly as it was left for this agenda — which tab, which
+  // rendering, and where in the document. Leaving the review board and coming back
+  // used to drop you at the top of a freshly rebuilt "Document" view, which on a
+  // long packet meant hunting for your place again.
+  useEffect(() => {
+    const id = currentReviewItem?.id;
+    if (!id) return;
+    const saved = readViewerState(id);
+    setPreviewMode(saved?.previewMode ?? 'document');
+    setAdaReading(saved?.adaReading ?? false);
+    setPreviewSearch(saved?.search ?? '');
+  }, [currentReviewItem?.id]);
+
+  // Persist the choice as it changes, so the restore above has something to read.
+  useEffect(() => {
+    const id = currentReviewItem?.id;
+    if (!id) return;
+    writeViewerState(id, { previewMode, adaReading, search: previewSearch });
+  }, [currentReviewItem?.id, previewMode, adaReading, previewSearch]);
 
   // The moment an item opens, warm its accessible view in the background so the
   // ADA preview (inline or in a new tab) is ready with no wait when clicked.
@@ -264,13 +342,30 @@ export const AgendaView: React.FC = () => {
   // When Continuous PDF is selected, load the whole merged document into the frame
   // as selectable HTML: the exact PDF-like layout by default, or the reformatted
   // ADA reading view when toggled. Both keep text selectable.
+  //
+  // Keyed on the agenda *id*, not the item object: `currentReviewItem` is rebuilt
+  // by every refreshData()/loadAgendaDetail(), so depending on the object made this
+  // effect re-run after any comment or decision — blanking the frame and rebuilding
+  // a document that had not changed.
+  const reviewItemId = currentReviewItem?.id;
   useEffect(() => {
-    if (previewMode !== 'merged' || !currentReviewItem) return;
+    if (previewMode !== 'merged' || !reviewItemId) return;
     let active = true;
+    const id = Number(reviewItemId);
+    const variant = adaReading ? 'reflow' : 'exact';
+    const cacheKey = `${id}:${variant}`;
+
+    // Already built this document in this session — show it immediately.
+    const cached = CONTINUOUS_CACHE.get(cacheKey);
+    if (cached) {
+      setMergedAdaHtml(cached);
+      setLoadingMerged(false);
+      return;
+    }
+
     setLoadingMerged(true);
     setMergedAdaHtml(null);
-    const id = Number(currentReviewItem.id);
-    const path = agendaApi.exactHtmlPath(id, false, adaReading ? 'reflow' : 'exact');
+    const path = agendaApi.exactHtmlPath(id, false, variant);
     const load = async (): Promise<{ pending: boolean; html: string }> => {
       const res = await fetch(`${API_BASE}${path}`, {
         headers: tokenStore.access ? { Authorization: `Bearer ${tokenStore.access}` } : {},
@@ -286,6 +381,9 @@ export const AgendaView: React.FC = () => {
       try {
         const first = await load();
         if (!active) return;
+        // Only cache a fully-recognised build; a pending one would pin the
+        // "still OCRing" version for the rest of the session.
+        if (!first.pending) CONTINUOUS_CACHE.set(cacheKey, first.html);
         setMergedAdaHtml(first.html);
         setLoadingMerged(false);
         // Scanned attachment pages finish OCR in the background — swap in the
@@ -298,6 +396,7 @@ export const AgendaView: React.FC = () => {
           try {
             if (!(await agendaApi.exactHtmlStatus(id)).pending) {
               const full = await load();
+              CONTINUOUS_CACHE.set(cacheKey, full.html);
               if (active) setMergedAdaHtml(full.html);
               break;
             }
@@ -312,7 +411,42 @@ export const AgendaView: React.FC = () => {
       }
     })();
     return () => { active = false; };
-  }, [previewMode, adaReading, currentReviewItem, message]);
+  }, [previewMode, adaReading, reviewItemId, message]);
+
+  // Remember where the reader was in the frame, and put them back there once the
+  // same document renders again. Both preview frames are same-origin srcDoc, so
+  // their scroll position is directly readable.
+  const restoreScroll = useCallback(() => {
+    const id = reviewItemId;
+    const win = previewIframeRef.current?.contentWindow;
+    if (!id || !win) return;
+    const key = `${previewMode}:${adaReading ? 'reflow' : 'exact'}`;
+    const y = readViewerState(id)?.scroll?.[key];
+    if (!y) return;
+    // Two passes: images and fitted pages settle after first paint.
+    win.scrollTo(0, y);
+    window.setTimeout(() => { try { win.scrollTo(0, y); } catch { /* frame gone */ } }, 250);
+  }, [reviewItemId, previewMode, adaReading]);
+
+  useEffect(() => {
+    const id = reviewItemId;
+    const win = previewIframeRef.current?.contentWindow;
+    if (!id || !win) return;
+    const key = `${previewMode}:${adaReading ? 'reflow' : 'exact'}`;
+    let timer = 0;
+    const onScroll = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const prev = readViewerState(id);
+        writeViewerState(id, { ...prev, scroll: { ...(prev?.scroll || {}), [key]: win.scrollY } });
+      }, 200);
+    };
+    win.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      try { win.removeEventListener('scroll', onScroll); } catch { /* frame gone */ }
+    };
+  }, [reviewItemId, previewMode, adaReading, mergedAdaHtml, displayContent]);
 
   // Highlight `previewSearch` inside the preview iframe (both Document and
   // Continuous views are same-origin srcDoc frames), using the CSS Custom
@@ -901,9 +1035,17 @@ export const AgendaView: React.FC = () => {
       );
     }
     const status = currentReviewItem.status;
+    const isMine = !!user?.name && currentReviewItem.createdBy === user.name;
+    // A rejected item is owned by whoever the stage sent it back to — that can be
+    // the creator OR the stage's assignees, so stage authorization counts as well.
+    const ownsThisItem = isMine || (status === 'Rejected' && isUserAssignedToCurrentStage);
+
     const canEditContent = (status === 'Draft' || status === 'Rejected')
-      && (isAdmin || (isCreator && currentReviewItem.createdBy === user?.name));
-    const canDeleteItem = isAdmin || (isCreator && currentReviewItem.createdBy === user?.name && status === 'Draft');
+      && (mayEditAny || (mayEditOwn && ownsThisItem));
+    const canDeleteItem = mayDeleteAny || (mayDeleteOwnDraft && isMine && status === 'Draft');
+    const canSubmitThis = (status === 'Draft' || status === 'Rejected')
+      && maySubmit && (mayEditAny || ownsThisItem);
+    const canPublishThis = status === 'Approved' && mayPublish;
 
     // Nothing is buried in a menu any more: every action on the item is a real
     // button in the bar under the title, grouped by intent so the bar stays
@@ -1185,9 +1327,11 @@ export const AgendaView: React.FC = () => {
                       ref={previewIframeRef}
                       title={`${currentReviewItem.title} continuous accessible document`}
                       srcDoc={mergedAdaHtml}
-                      onLoad={() => highlightPreview(previewSearch)}
+                      onLoad={() => { highlightPreview(previewSearch); restoreScroll(); }}
                       className="w-full border-none bg-white"
-                      style={{ height: '720px' }}
+                      // Tall on desktop, but never taller than the screen on a
+                      // phone — an 720px frame inside a scrolling page is a trap.
+                      style={{ height: 'min(720px, 80vh)' }}
                     />
                   ) : (
                     <div className="flex items-center justify-center text-slate-400 dark:text-slate-400 text-xs" style={{ height: '600px' }}>Accessible view unavailable.</div>
@@ -1197,9 +1341,9 @@ export const AgendaView: React.FC = () => {
                     ref={previewIframeRef}
                     title={`${currentReviewItem.title} document`}
                     srcDoc={displayContent || renderedContent || '<p style="padding:24px;color:#94a3b8">No content.</p>'}
-                    onLoad={() => highlightPreview(previewSearch)}
+                    onLoad={() => { highlightPreview(previewSearch); restoreScroll(); }}
                     className="w-full border-none bg-white"
-                    style={{ height: '600px' }}
+                    style={{ height: 'min(600px, 75vh)' }}
                   />
                 )}
               </div>
@@ -1224,8 +1368,9 @@ export const AgendaView: React.FC = () => {
 
           <Col xs={24} lg={8}>
             <div className="space-y-4">
-              {/* Draft → submit for review */}
-              {(status === 'Draft' || status === 'Rejected') && (isAdmin || isCreator) && (
+              {/* Draft → submit for review. Gated on the submit capability plus
+                  ownership of this particular item, not on the role name. */}
+              {canSubmitThis && (
                 <Card
                   title={cardTitle(status === 'Rejected' ? <EditOutlined /> : <SendOutlined />, status === 'Rejected' ? 'Fix & Re-submit' : 'Submit for Review')}
                   variant="borderless"
@@ -1403,8 +1548,8 @@ export const AgendaView: React.FC = () => {
                 </div>
               </Modal>
 
-              {/* Pre-publish stage → let admins paste the recorded meeting link early */}
-              {isAdmin && status === 'Under Review' && isAtPrePublishStage && (
+              {/* Pre-publish stage → let whoever will publish paste the link early */}
+              {mayPublish && status === 'Under Review' && isAtPrePublishStage && (
                 <Card title={cardTitle(<YoutubeOutlined />, 'Recorded Meeting Link')} variant="borderless" className="shadow-sm ring-1 ring-rose-200 dark:ring-rose-900/50">
                   <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1 mb-1"><YoutubeOutlined className="text-rose-500" /> YouTube link (shown on the public site)</label>
                   <Input
@@ -1419,7 +1564,7 @@ export const AgendaView: React.FC = () => {
               )}
 
               {/* Approved → publish */}
-              {status === 'Approved' && isAdmin && (
+              {canPublishThis && (
                 <Card title={cardTitle(<CloudUploadOutlined />, 'Ready to Publish')} variant="borderless" className="shadow-md ring-1 ring-emerald-200 dark:ring-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/20">
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 mt-0">All approvals are complete. Publish to the public record.</p>
                   <div className="mb-3">
@@ -1437,7 +1582,7 @@ export const AgendaView: React.FC = () => {
               )}
 
               {/* Schedule automated stage-advance / publish / reminders */}
-              {isAdmin && status !== 'Published' && (
+              {can(permissions, 'workflow.manage') && status !== 'Published' && (
                 <ScheduleManager targetType="Agenda" targetId={Number(currentReviewItem.id)} />
               )}
 
@@ -1567,7 +1712,11 @@ export const AgendaView: React.FC = () => {
                 </Form.Item>
               </Col>
               <Col xs={24} md={8}>
-                <Form.Item name="dueDate" label="Due Date (Target Meeting Date)" rules={[{ required: true, message: 'Select target date' }]}>
+                {/* Optional on a draft. It was `required`, and since "Save Draft"
+                    submits the form, that validation blocked the save outright —
+                    the button appeared to do nothing. A draft is by definition
+                    unfinished; completeness is enforced at submit-for-review. */}
+                <Form.Item name="dueDate" label="Due Date (Target Meeting Date)">
                   <DatePicker className="w-full" />
                 </Form.Item>
               </Col>
@@ -1606,13 +1755,13 @@ export const AgendaView: React.FC = () => {
               <div className="space-y-4 p-6 bg-slate-50 dark:bg-slate-900 rounded-xl mb-6">
                 <p className="text-xs text-indigo-500 font-semibold mb-4">Required fields for template: {selectedTemplate.name}</p>
                 {selectedTemplate.fields.map(field => (
-                  <Form.Item key={field} name={`field_${field}`} label={field} rules={[{ required: true, message: `Please write content for ${field}` }]}>
+                  <Form.Item key={field} name={`field_${field}`} label={field}>
                     <Input.TextArea rows={3} placeholder={`Input content detailing ${field.toLowerCase()}...`} />
                   </Form.Item>
                 ))}
               </div>
             ) : (
-              <Form.Item name="generalContent" label="General Text Editor" rules={[{ required: true, message: 'Please write content' }]}>
+              <Form.Item name="generalContent" label="General Text Editor">
                 <Input.TextArea rows={8} placeholder="Draft the body contents of the agenda here..." />
               </Form.Item>
             )}
@@ -1646,9 +1795,15 @@ export const AgendaView: React.FC = () => {
               </div>
             )}
 
-            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-slate-800 pt-4">
-              <Button onClick={() => { setPendingFiles([]); setViewMode('board'); }}>Cancel</Button>
-              <Button type="primary" htmlType="submit" loading={creating} disabled={uploadingCreate}>Save Draft</Button>
+            <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 border-t border-slate-200 dark:border-slate-800 pt-4">
+              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                Only a title is needed to save a draft. You can fill in the date, content and
+                attachments before submitting it for review.
+              </span>
+              <div className="flex justify-end gap-2 shrink-0">
+                <Button onClick={() => { setPendingFiles([]); setViewMode('board'); }}>Cancel</Button>
+                <Button type="primary" htmlType="submit" loading={creating} disabled={uploadingCreate}>Save Draft</Button>
+              </div>
             </div>
           </Form>
         </Card>
@@ -1664,7 +1819,10 @@ export const AgendaView: React.FC = () => {
                     end at the fold and scroll internally, so a quiet column is not a
                     block of dead space and a busy one does not push the page down.
                     Offset = header + content padding + the heading row above. */}
-                <div className={`rounded-2xl border shadow-sm flex flex-col h-[calc(100vh-208px)] min-h-[340px] overflow-hidden ${col.col}`}>
+                {/* The 208px offset is the desktop chrome. On phones the header and
+                    the toolbar above the board both wrap, so the columns get a
+                    plain viewport-relative height there instead of a clipped one. */}
+                <div className={`rounded-2xl border shadow-sm flex flex-col h-[65vh] lg:h-[calc(100vh-208px)] min-h-[340px] overflow-hidden ${col.col}`}>
                   <div className="flex justify-between items-center px-4 py-3 bg-white/60 dark:bg-slate-950/30 backdrop-blur-sm border-b border-black/5 dark:border-white/10">
                     <span className="flex items-center gap-2 font-bold text-sm text-slate-800 dark:text-slate-100">
                       <span className={`w-2.5 h-2.5 rounded-full ${col.dot}`} />
