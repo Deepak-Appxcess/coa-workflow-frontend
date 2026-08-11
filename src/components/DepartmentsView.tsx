@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Card, Button, Modal, Form, Input, Select, Tag, Space, Avatar, Descriptions, Popconfirm, App } from 'antd';
 import { ResponsiveTable, CardField } from './ResponsiveTable';
+import { ScrollUpDown } from './ScrollUpDown';
 import {
   PlusOutlined,
   ArrowLeftOutlined,
@@ -425,6 +426,8 @@ export const DepartmentsView: React.FC = () => {
             notFoundContent={loadingAssignable ? 'Loading...' : 'No other members available'}
           />
         </Modal>
+
+        <ScrollUpDown />
       </div>
     );
   }
@@ -494,6 +497,8 @@ export const DepartmentsView: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <ScrollUpDown />
     </div>
   );
 };

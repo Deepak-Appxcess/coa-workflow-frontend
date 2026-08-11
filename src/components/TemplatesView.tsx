@@ -1012,6 +1012,11 @@ export const TemplatesView: React.FC = () => {
     return 'text-slate-500 dark:text-slate-400';
   };
 
+  // Name column of the list view. The column is the slot; the inner max width is
+  // what actually truncates, and is kept narrower to leave room for the icon.
+  const NAME_COL_W = 360;
+  const NAME_CELL_W = 292;
+
   // One implementation of the row controls for the table and its mobile cards.
   const templateRowActions = (record: Template) => (
     <Space>
@@ -1027,12 +1032,28 @@ export const TemplatesView: React.FC = () => {
       title: 'Template Name',
       dataIndex: 'name',
       key: 'name',
+      width: NAME_COL_W,
       render: (text: string, record: Template) => (
-        <Space>
-          <FileTextOutlined className="text-indigo-500 text-lg" />
-          <div>
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{text}</span>
-            <div className="text-xs text-slate-500 dark:text-slate-400">{record.description}</div>
+        // Name and description each stay on one line, cut with an ellipsis and
+        // carrying the full text as a tooltip. A description is a paragraph, and
+        // rendered whole it set the row's height and the column's width — so rows
+        // came out different heights and every column beside them drifted out of
+        // line. The explicit max width does the cutting rather than the column
+        // width alone, which the browser is free to widen to fit the content.
+        <Space align="start" size={8}>
+          <FileTextOutlined className="text-indigo-500 text-lg mt-0.5" />
+          <div className="min-w-0" style={{ maxWidth: NAME_CELL_W }}>
+            <div className="font-semibold text-slate-800 dark:text-slate-200 truncate" title={text}>
+              {text}
+            </div>
+            {record.description && (
+              <div
+                className="text-xs text-slate-500 dark:text-slate-400 truncate"
+                title={record.description}
+              >
+                {record.description}
+              </div>
+            )}
           </div>
         </Space>
       )
@@ -1451,8 +1472,16 @@ export const TemplatesView: React.FC = () => {
                   <FileTextOutlined className="text-indigo-500 text-lg shrink-0 mt-0.5" />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-slate-800 dark:text-slate-200 break-words">{t.name}</div>
+                    {/* Two lines on a phone card rather than the row's one: at this
+                        width a single line shows almost nothing. Still ends in an
+                        ellipsis, and still keeps every card the same height. */}
                     {t.description && (
-                      <div className="text-xs text-slate-500 dark:text-slate-400 break-words mt-0.5">{t.description}</div>
+                      <div
+                        className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2"
+                        title={t.description}
+                      >
+                        {t.description}
+                      </div>
                     )}
                   </div>
                   <Tag

@@ -8,11 +8,13 @@ import {
   AgendaItem,
 } from '../data/mockData';
 import { useAuth } from './AuthContext';
+import { useTheme } from './ThemeContext';
 import { agendaApi, departmentsApi, templatesApi, workflowsApi } from '../lib/services';
 import {
   agendaDetailAdapter,
   agendaSummaryAdapter,
   departmentAdapter,
+  newestWorkflowFirst,
   templateAdapter,
   workflowAdapter,
 } from '../lib/adapters';
@@ -42,6 +44,8 @@ const readModuleFromHash = (): ModuleType => {
 };
 
 interface AppContextType {
+  /** Re-exported from `ThemeContext`, which owns the preference and outlives
+   *  this provider — the sign-in screens need it before the app mounts. */
   theme: 'light' | 'dark';
   setTheme: (theme: 'light' | 'dark') => void;
   activeModule: ModuleType;
@@ -60,6 +64,11 @@ interface AppContextType {
   setSelectedDeptIdForDetail: (id: string | null) => void;
   selectedWorkflowIdForDesign: string | null;
   setSelectedWorkflowIdForDesign: (id: string | null) => void;
+  /** Whether there is a level to go back to: an open drill-down, or a module
+   *  visited before this one. */
+  canGoBack: boolean;
+  /** Up one level — closes a drill-down, otherwise returns to the previous module. */
+  goBack: () => void;
   loadingData: boolean;
   refreshData: () => Promise<void>;
   loadAgendaDetail: (id: string) => Promise<AgendaItem | null>;
@@ -70,7 +79,7 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { isAuthenticated } = useAuth();
-  const [theme, setThemeState] = useState<'light' | 'dark'>('light');
+  const { theme, setTheme } = useTheme();
   const [activeModule, setActiveModuleState] = useState<ModuleType>('dashboard');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -81,9 +90,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedDeptIdForDetail, setSelectedDeptIdForDetail] = useState<string | null>(null);
   const [selectedWorkflowIdForDesign, setSelectedWorkflowIdForDesign] = useState<string | null>(null);
 
+  // Where the reader has been, so Back has a real destination instead of always
+  // dropping them on the dashboard.
+  const [moduleTrail, setModuleTrail] = useState<ModuleType[]>([]);
+
   // Navigate to a module and record it in the URL so refresh keeps the page and
   // the browser Back/Forward buttons move between modules.
   const setActiveModule = useCallback((m: ModuleType) => {
+    // The module being left is read from the hash rather than from state: this
+    // callback is created once, and the hash is the same source the router below
+    // syncs from, so it cannot go stale.
+    const leaving = readModuleFromHash();
+    if (leaving !== m) setModuleTrail(trail => [...trail, leaving]);
     setActiveModuleState(m);
     if (typeof window !== 'undefined' && window.location.hash.replace(/^#/, '') !== m) {
       window.history.pushState(null, '', `#${m}`);
@@ -99,7 +117,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.history.replaceState(null, '', `#${readModuleFromHash()}`);
     }
     const sync = () => {
-      setActiveModuleState(readModuleFromHash());
+      const next = readModuleFromHash();
+      setActiveModuleState(next);
+      // The browser's own Back walks the same trail, so consume the step it just
+      // took. Without this the in-app Back would offer to return to a module the
+      // reader has already stepped out of, and the two controls would disagree.
+      setModuleTrail(trail => (trail[trail.length - 1] === next ? trail.slice(0, -1) : trail));
       // Reset drill-downs so the module's base view shows after Back/Forward.
       setSelectedAgendaIdForReview(null);
       setSelectedDeptIdForDetail(null);
@@ -113,18 +136,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, []);
 
-  const setTheme = (newTheme: 'light' | 'dark') => {
-    setThemeState(newTheme);
-    if (typeof window !== 'undefined') {
-      const root = window.document.documentElement;
-      root.classList.toggle('dark', newTheme === 'dark');
-    }
-  };
+  const hasDrillDown =
+    !!selectedAgendaIdForReview || !!selectedDeptIdForDetail || !!selectedWorkflowIdForDesign;
 
-  useEffect(() => {
-    // Default to the clean light theme; ensure the dark class is off.
-    setTheme('light');
-  }, []);
+  /**
+   * Up one level.
+   *
+   * A drill-down is the nearest level: an open agenda, department or workflow is
+   * standing on top of its own module's list, and closing it is what "back" means
+   * from a detail screen. Only once nothing is open does Back leave the module,
+   * and then it returns to the one actually visited before — not to the dashboard,
+   * which would strand anyone who arrived from somewhere else.
+   */
+  const goBack = useCallback(() => {
+    if (hasDrillDown) {
+      setSelectedAgendaIdForReview(null);
+      setSelectedDeptIdForDetail(null);
+      setSelectedWorkflowIdForDesign(null);
+      return;
+    }
+    const previous = moduleTrail[moduleTrail.length - 1];
+    if (!previous) return;
+    setModuleTrail(trail => trail.slice(0, -1));
+    // Deliberately not `setActiveModule`: that would record this hop too, and Back
+    // would bounce between the same two screens forever.
+    setActiveModuleState(previous);
+    if (typeof window !== 'undefined') {
+      window.history.pushState(null, '', `#${previous}`);
+    }
+  }, [hasDrillDown, moduleTrail]);
 
   const refreshData = useCallback(async () => {
     setLoadingData(true);
@@ -137,7 +177,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ]);
       setDepartments(depts.map(departmentAdapter));
       setTemplates(tpls.items.map(templateAdapter));
-      setWorkflows(wfs.map(workflowAdapter));
+      // Sorted here rather than in the list screen so every surface that reads
+      // workflows — the library, the dashboard's pipeline tracks, the submit
+      // dialog's picker — agrees on the order.
+      setWorkflows(wfs.map(workflowAdapter).sort(newestWorkflowFirst));
       setAgendaItems((prev) => {
         const summaries = agenda.items.map(agendaSummaryAdapter);
         return summaries.map((sum) => {
@@ -220,6 +263,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setSelectedDeptIdForDetail,
       selectedWorkflowIdForDesign,
       setSelectedWorkflowIdForDesign,
+      canGoBack: hasDrillDown || moduleTrail.length > 0,
+      goBack,
       loadingData,
       refreshData,
       loadAgendaDetail,

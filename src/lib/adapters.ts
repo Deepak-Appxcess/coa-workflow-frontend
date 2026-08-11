@@ -121,8 +121,24 @@ export const workflowAdapter = (w: ApiWorkflow): Workflow => ({
   departmentIds: (w.department_ids || (w.department_id ? [w.department_id] : [])).map(String),
   departmentNames: w.department_names || (w.department_name ? [w.department_name] : []),
   meetingType: w.meeting_type || undefined,
+  createdAtIso: w.created_at,
   stages: [...w.stages].sort((a, b) => a.order - b.order).map(stageAdapter),
 });
+
+/**
+ * Newest workflow first.
+ *
+ * Whoever just created one is looking for it, and the API returns them oldest
+ * first — so a new workflow landed at the bottom of a growing list. Ties fall
+ * back to the id, which is the creation order too: two workflows saved in the
+ * same second would otherwise swap places on every reload.
+ */
+export const newestWorkflowFirst = (a: Workflow, b: Workflow): number => {
+  const at = a.createdAtIso ? Date.parse(a.createdAtIso) : NaN;
+  const bt = b.createdAtIso ? Date.parse(b.createdAtIso) : NaN;
+  if (!Number.isNaN(at) && !Number.isNaN(bt) && at !== bt) return bt - at;
+  return Number(b.id) - Number(a.id);
+};
 
 const commentAdapter = (c: ApiComment): Comment => ({
   id: String(c.id),

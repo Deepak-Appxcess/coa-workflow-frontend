@@ -24,6 +24,7 @@ export type Capability =
   | "agenda.submit"
   | "workflow.manage"
   | "merge.manage"
+  | "meeting.manage"
   | "org.manage"
   | "history.view_all"
   | "history.view_department"
@@ -53,23 +54,32 @@ const ROLE_MODULES: Record<string, string[]> = {
   Viewer: [],
 };
 
-/** Capability flags per role. Mirrors `_ROLE_CAPABILITIES`. */
+/**
+ * Capability flags per role. Mirrors `_ROLE_CAPABILITIES`.
+ *
+ * `merge.manage` / `meeting.manage` are held by every role that has the matching
+ * module: the API enforces them on each write there, so a role that can open the
+ * screen but lacks the flag would meet a 403 on every button it offers.
+ */
 const ROLE_CAPABILITIES: Record<string, Capability[]> = {
   "Super Admin": [
     "agenda.create", "agenda.edit_any", "agenda.delete_any", "agenda.publish",
-    "agenda.submit", "workflow.manage", "org.manage", "history.view_all", "metrics.view_all",
+    "agenda.submit", "workflow.manage", "org.manage", "merge.manage", "meeting.manage",
+    "history.view_all", "metrics.view_all",
   ],
   Admin: [
     "agenda.create", "agenda.edit_any", "agenda.delete_any", "agenda.publish",
-    "agenda.submit", "workflow.manage", "org.manage", "history.view_all", "metrics.view_all",
+    "agenda.submit", "workflow.manage", "org.manage", "merge.manage", "meeting.manage",
+    "history.view_all", "metrics.view_all",
   ],
   "Department Admin": [
     "agenda.create", "agenda.edit_any", "agenda.delete_any", "agenda.publish",
-    "agenda.submit", "workflow.manage", "org.manage", "history.view_department",
-    "metrics.view_department",
+    "agenda.submit", "workflow.manage", "org.manage", "meeting.manage",
+    "history.view_department", "metrics.view_department",
   ],
   "City Clerk": [
-    "agenda.create", "agenda.submit", "merge.manage", "history.view_all", "metrics.view_all",
+    "agenda.create", "agenda.submit", "merge.manage", "meeting.manage",
+    "history.view_all", "metrics.view_all",
   ],
   "City Council Admin": ["agenda.submit", "history.view_scoped", "metrics.view_scoped"],
   "Planning Commission": ["agenda.submit", "history.view_scoped", "metrics.view_scoped"],
@@ -127,6 +137,19 @@ export const can = (perms: ApiPermissions | null, capability: Capability): boole
 /** Any one of `capabilities`. */
 export const canAny = (perms: ApiPermissions | null, ...capabilities: Capability[]): boolean =>
   capabilities.some((c) => can(perms, c));
+
+/**
+ * Whether this user administers the organisation — the gate the admin sign-in
+ * page applies once someone has authenticated.
+ *
+ * Defined by capability rather than by a list of role names: `org.manage` is what
+ * the server grants to Super Admin, Admin, and Department Admin, so a role added
+ * to that group server-side is admitted here without this file changing. It is
+ * only a gate on *this screen* — every underlying API call is still checked by
+ * the server.
+ */
+export const isAdministrator = (perms: ApiPermissions | null): boolean =>
+  !!perms && (perms.is_superuser || can(perms, "org.manage"));
 
 /**
  * A short, human phrase for how wide the numbers on screen are.

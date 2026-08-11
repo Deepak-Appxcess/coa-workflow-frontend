@@ -31,7 +31,12 @@ const ENTITY_META: Record<
 const MIN_QUERY = 2;
 const DEBOUNCE_MS = 250;
 
-export function GlobalSearch() {
+/**
+ * @param onNavigate Called once a result has been opened. The phone header hosts
+ *   this field in a sheet, which has to close itself when the search is done —
+ *   otherwise it stays over the page it just navigated to.
+ */
+export function GlobalSearch({ onNavigate }: { onNavigate?: () => void } = {}) {
   const {
     theme,
     setActiveModule,
@@ -111,6 +116,7 @@ export function GlobalSearch() {
     setTerm('');
     setOpen(false);
     searchRef.current?.blur();
+    onNavigate?.();
   };
 
   // Group hits by type, preserving the backend's ordering within each group.

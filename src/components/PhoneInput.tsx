@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { Input, Select } from "antd";
 import { PhoneOutlined } from "@ant-design/icons";
 
@@ -93,14 +93,24 @@ export const parsePhone = (value?: string | null): { iso: string; national: stri
   return { iso: DEFAULT_ISO, national: digits };
 };
 
-/** Clean whatever was typed or pasted into a national number for this country. */
-export const normalizeNational = (country: PhoneCountry, raw: string): string => {
+/** Clean whatever was typed or pasted into a national number for this country.
+ *
+ * `existing` is the number already in the box. It only ever raises the cap: a
+ * number carried over from a country with longer formats survives a switch so
+ * `validatePhone` can name its real length, and shrinks back under the cap as
+ * digits are deleted. Without it, picking Singapore while holding a ten-digit
+ * US number would silently drop two digits and call the result valid. */
+export const normalizeNational = (country: PhoneCountry, raw: string, existing = ""): string => {
   let d = digitsOnly(raw);
   const cc = digitsOnly(country.dial);
   // Pasting a full "+91 98765 43210" into the number box should not keep the 91.
-  if (d.length > maxLengthOf(country) && d.startsWith(cc)) d = d.slice(cc.length);
+  // Only what was just typed is treated that way — an untouched number being
+  // re-homed under a new country never had a dial code in it to begin with.
+  if (d !== digitsOnly(existing) && d.length > maxLengthOf(country) && d.startsWith(cc)) {
+    d = d.slice(cc.length);
+  }
   if (country.trunkZero) d = d.replace(/^0+/, "");
-  return d.slice(0, maxLengthOf(country));
+  return d.slice(0, Math.max(maxLengthOf(country), digitsOnly(existing).length));
 };
 
 export const formatPhone = (iso: string, national: string): string => {
@@ -132,12 +142,27 @@ type PhoneInputProps = {
 };
 
 export const PhoneInput: React.FC<PhoneInputProps> = ({ value, onChange, disabled }) => {
-  const { iso, national } = parsePhone(value);
+  const { iso: valueIso, national } = parsePhone(value);
+
+  // The picked country is held here rather than read back out of `value`, which
+  // cannot represent every choice: an empty number formats to "" and +1 always
+  // parses as the US, so both picks would snap back the instant they were made.
+  const [iso, setIso] = useState(valueIso);
+  const [seen, setSeen] = useState(value);
+  if (seen !== value) {
+    setSeen(value);
+    // A value set from outside — form load, reset, a different profile — carries
+    // its own dial code and wins. One we just emitted agrees with the pick and so
+    // leaves Canada as Canada.
+    if (countryByIso(iso).dial !== countryByIso(valueIso).dial) setIso(valueIso);
+  }
+
   const country = countryByIso(iso);
 
   const emit = (nextIso: string, raw: string) => {
     const next = countryByIso(nextIso);
-    onChange?.(formatPhone(next.iso, normalizeNational(next, raw)));
+    setIso(next.iso);
+    onChange?.(formatPhone(next.iso, normalizeNational(next, raw, national)));
   };
 
   return (

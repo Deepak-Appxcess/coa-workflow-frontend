@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
-import { Button, Tag, Empty, Timeline, Spin, Drawer, Modal, Input, Checkbox, App, Segmented, Calendar, Card, Popover, DatePicker } from 'antd';
+import { Button, Tag, Empty, Timeline, Spin, Drawer, Modal, Input, Checkbox, App, Segmented, Calendar, Card, Popover, DatePicker, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import {
@@ -41,7 +41,9 @@ import {
 import '@xyflow/react/dist/style.css';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
-import { STATUS, statusOf } from '../lib/status';
+import { can } from '../lib/rbac';
+import { agendaBucketOf, bucketHint } from '../lib/agendaBuckets';
+import { ACTION_COLOR, STATUS, actionPhrase, statusOf } from '../lib/status';
 import { AgendaItem, ApprovalHistoryItem } from '../data/mockData';
 import { agendaApi, scheduleApi, ApiSchedule, mergeApi, MergeIncludeMode } from '../lib/services';
 import { agendaDetailAdapter } from '../lib/adapters';
@@ -328,7 +330,7 @@ const nodeTypes = {
 
 export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) => {
   const { workflows, agendaItems, departments, setActiveModule, setSelectedAgendaIdForReview, theme, refreshData } = useApp();
-  const { permissions } = useAuth();
+  const { user, permissions } = useAuth();
   const { message } = App.useApp();
   const isDark = theme === 'dark';
   const workflow = workflows.find(w => w.id === workflowId);
@@ -409,6 +411,12 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
   const [mergeTitle, setMergeTitle] = useState('');
   const [mergeSelected, setMergeSelected] = useState<string[]>([]);
   const [merging, setMerging] = useState(false);
+
+  // Compiling a master agenda from the stage is the merge module's work, and the
+  // API now refuses it without `merge.manage`. The button was on the track for
+  // everyone who could watch a workflow — including roles with no merge module at
+  // all, who ended up at a 403 (and, before that, could quietly compile one).
+  const mayMerge = can(permissions, 'merge.manage');
 
   const openMerge = useCallback((label: string, trips: AugmentedTrip[]) => {
     setMergeStageLabel(label);
@@ -560,7 +568,10 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
   const activeTrips = useMemo(() => {
     const cutoffMs = asOfDate ? asOfDate.endOf('day').valueOf() : null;
     return agendaItems
-      .filter(a => a.workflowId === workflowId && !mergedIds.has(a.id))
+      // Compared as strings, like every other workflow-id check in the codebase:
+      // the ids arrive from the API as numbers and are stringified by the
+      // adapters, and a strict compare here silently empties the whole tracker.
+      .filter(a => String(a.workflowId) === String(workflowId) && !mergedIds.has(a.id))
       .map(a => ({ item: a, journey: cutoffMs != null ? journeyAsOf(a, cutoffMs) : journeyOf(a), isDisabled: false }))
       .filter((t): t is { item: AgendaItem; journey: Journey; isDisabled: boolean } => t.journey !== null);
   }, [agendaItems, workflowId, journeyOf, journeyAsOf, asOfDate, mergedIds]);
@@ -578,11 +589,50 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
   const [calStatusFilter, setCalStatusFilter] = useState<string>('All');
 
   // At-a-glance pipeline health for the summary bar.
+  //
+  // Bucketed the same way the agenda board buckets its columns, so a Creator whose
+  // item has cleared their stage sees it counted under Approved in both places
+  // rather than one screen contradicting the other.
+  const bucketCtx = useMemo(
+    () => ({ workflows, user, permissions }),
+    [workflows, user, permissions]
+  );
+
+  // Drafts never reach this tracker: a workflow is attached on submit, so an
+  // unsubmitted agenda has no workflow id and cannot be counted among its items.
+  // Counting them here as "waiting to enter this pipeline" is the only reading of
+  // Draft that can ever be non-zero — the alternative is a chip permanently at 0.
+  const draftsAwaitingSubmission = useMemo(() => {
+    const lanes = new Set(flowDepartments.map(d => String(d.id)));
+    return agendaItems.filter(
+      a => a.status === 'Draft' && !a.workflowId && lanes.has(String(a.departmentId))
+    );
+  }, [agendaItems, flowDepartments]);
+
   const statusSummary = useMemo(() => {
     const c: Record<string, number> = { 'Under Review': 0, Approved: 0, Rejected: 0, Published: 0, Draft: 0 };
-    activeTrips.forEach(t => { c[t.item.status] = (c[t.item.status] ?? 0) + 1; });
+    activeTrips.forEach(t => {
+      const bucket = agendaBucketOf(t.item, bucketCtx);
+      c[bucket] = (c[bucket] ?? 0) + 1;
+    });
+    c.Draft += draftsAwaitingSubmission.length;
     return c;
-  }, [activeTrips]);
+  }, [activeTrips, bucketCtx, draftsAwaitingSubmission]);
+
+  // Clicking a counter opens what it counted; clicking it again closes. A number
+  // you cannot open is just decoration — and the one question it provokes is
+  // always "which ones?".
+  const [statusFocus, setStatusFocus] = useState<string | null>(null);
+
+  const focusedItems = useMemo(() => {
+    if (!statusFocus) return [];
+    const found = activeTrips
+      .filter(t => agendaBucketOf(t.item, bucketCtx) === statusFocus)
+      .map(t => t.item);
+    if (statusFocus === 'Draft') found.push(...draftsAwaitingSubmission);
+    // A draft carrying a workflow id could arrive down both paths.
+    return [...new Map(found.map(i => [i.id, i])).values()];
+  }, [statusFocus, activeTrips, bucketCtx, draftsAwaitingSubmission]);
 
   // Status hues come from the shared descriptor table, so the calendar agrees with
   // the dashboard tiles and History (it used to have its own map where Approved and
@@ -608,7 +658,10 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
   const workflowAgendasByDay = useMemo(() => {
     const map: Record<string, { item: AgendaItem; kind: 'meeting' | 'created' }[]> = {};
     agendaItems
-      .filter(a => a.workflowId === workflowId && !mergedIds.has(a.id))
+      // Compared as strings, like every other workflow-id check in the codebase:
+      // the ids arrive from the API as numbers and are stringified by the
+      // adapters, and a strict compare here silently empties the whole tracker.
+      .filter(a => String(a.workflowId) === String(workflowId) && !mergedIds.has(a.id))
       .forEach(item => {
         const due = (item.dueDate || '').slice(0, 10);
         const created = (item.createdAtIso || '').slice(0, 10);
@@ -657,6 +710,33 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
     });
     return counts;
   }, [agendasByDay, calMonth]);
+
+  // ---- What actually happened in this workflow, by day ---------------------- //
+  //
+  // The calendar used to plot only where an agenda was *scheduled* — its meeting
+  // date and its created date. The question people bring to a workflow's calendar
+  // is the other one: what happened, when, and who did it. These are the decisions
+  // themselves — approved, rejected, published — pulled from each agenda's history
+  // and grouped by the day they were taken.
+  const workflowEventsByDay = useMemo(() => {
+    const map: Record<string, { item: AgendaItem; entry: ApprovalHistoryItem; at: number }[]> = {};
+    activeTrips.forEach(t => {
+      historyOf(t.item.id).forEach(entry => {
+        // `date` is already display-formatted by the adapter, so it is parsed
+        // rather than sliced.
+        const at = new Date(entry.date).getTime();
+        if (Number.isNaN(at)) return;
+        (map[dayjs(at).format('YYYY-MM-DD')] ||= []).push({ item: t.item, entry, at });
+      });
+    });
+    Object.values(map).forEach(list => list.sort((a, b) => a.at - b.at));
+    return map;
+  }, [activeTrips, historyOf]);
+
+  const eventsFor = useCallback(
+    (day: string) => workflowEventsByDay[day] || [],
+    [workflowEventsByDay]
+  );
 
   const calMonthTotal = useMemo(
     () => Object.values(calMonthCounts).reduce((a, b) => a + b, 0),
@@ -818,7 +898,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
            type: 'progressStageNode',
            position: { x: (stageIdx + 1) * HORIZONTAL_SPACING, y: startY - 100 }, 
            // Merge is only offered on the stage immediately before Publish.
-           data: { label: stage.label, finish: false, trips, onAgendaClick: setSelectedAgenda, getTimeAgo, onMergeStage: stageIdx === lastIndex - 1 ? openMerge : undefined },
+           data: { label: stage.label, finish: false, trips, onAgendaClick: setSelectedAgenda, getTimeAgo, onMergeStage: mayMerge && stageIdx === lastIndex - 1 ? openMerge : undefined },
            className: 'progress-stage-node',
            draggable: true,
            selectable: false,
@@ -870,7 +950,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
          type: 'progressStageNode',
          position: { x: commonStartX + idx * HORIZONTAL_SPACING, y: centerStartY - 100 }, 
          // Merge is only offered on the stage immediately before Publish.
-         data: { label: stage.label, finish: stage.finish, trips, onAgendaClick: setSelectedAgenda, getTimeAgo, onMergeStage: globalStageIdx === lastIndex - 1 ? openMerge : undefined },
+         data: { label: stage.label, finish: stage.finish, trips, onAgendaClick: setSelectedAgenda, getTimeAgo, onMergeStage: mayMerge && globalStageIdx === lastIndex - 1 ? openMerge : undefined },
          className: 'progress-stage-node',
          draggable: true,
          selectable: false,
@@ -897,7 +977,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
 
     setNodes(flowNodes);
     setEdges(flowEdges);
-  }, [stops, internalStages, commonTrack, activeTrips, flowDepartments, historyOf, getTimeAgo, openMerge]);
+  }, [stops, internalStages, commonTrack, activeTrips, flowDepartments, historyOf, getTimeAgo, openMerge, mayMerge]);
 
   const onNodesChange = useCallback((changes: any) => {
     setNodes((nds) => applyNodeChanges(changes, nds));
@@ -1071,19 +1151,45 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             { key: 'Rejected', bg: 'bg-rose-50 dark:bg-rose-500/10', text: 'text-rose-700 dark:text-rose-300', icon: <CloseCircleOutlined /> },
             { key: 'Published', bg: 'bg-indigo-50 dark:bg-indigo-500/10', text: 'text-indigo-700 dark:text-indigo-300', icon: <FlagOutlined /> },
             { key: 'Draft', bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-600 dark:text-slate-300', icon: <PlusCircleOutlined /> },
-          ].map(s => (
-            <div key={s.key} title={s.key} className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 ${s.bg}`}>
-              <span className={`text-xs ${s.text}`}>{s.icon}</span>
-              <span className={`text-sm font-bold leading-none ${s.text}`}>{statusSummary[s.key] ?? 0}</span>
-              <span className={`text-[10px] font-medium ${s.text} opacity-80 hidden sm:inline`}>{s.key}</span>
-            </div>
-          ))}
+          ].map(s => {
+            const count = statusSummary[s.key] ?? 0;
+            const hint = s.key === 'Draft'
+              ? 'Drafts in this workflow’s departments that have not been submitted into it yet.'
+              : bucketHint(s.key, permissions);
+            return (
+              <Tooltip key={s.key} title={count > 0 ? `${hint} Click to list them.` : hint}>
+                <button
+                  type="button"
+                  disabled={count === 0}
+                  aria-pressed={statusFocus === s.key}
+                  aria-label={`${count} ${s.key}`}
+                  onClick={() => setStatusFocus(f => (f === s.key ? null : s.key))}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 transition-all ${s.bg} ${
+                    count === 0
+                      ? 'opacity-50 cursor-default'
+                      : 'cursor-pointer hover:brightness-95 dark:hover:brightness-125'
+                  } ${statusFocus === s.key ? 'ring-2 ring-indigo-400 dark:ring-indigo-500' : ''}`}
+                >
+                  <span className={`text-xs ${s.text}`}>{s.icon}</span>
+                  <span className={`text-sm font-bold leading-none ${s.text}`}>{count}</span>
+                  <span className={`text-[10px] font-medium ${s.text} opacity-80 hidden sm:inline`}>{s.key}</span>
+                </button>
+              </Tooltip>
+            );
+          })}
         </div>
       </div>
 
-      {/* Time-travel: view the tracker live, or as of a chosen day */}
+      {/* Time-travel: view the tracker live, or as of a chosen day.
+          Labelled "Rewind to" rather than the bare "View" it used to carry: sitting
+          a click away from a Calendar view, an unlabelled date picker reads as
+          "pick a meeting date", which is the one thing it does not do. */}
       <div className="shrink-0 flex flex-wrap items-center gap-2">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">View</span>
+        <Tooltip title="Replays this workflow as it stood on a past date — which agendas had reached which stage. It does not schedule anything, and it is not the meeting date; for that, use the Calendar view.">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 cursor-help border-b border-dotted border-slate-300 dark:border-slate-600">
+            Rewind to
+          </span>
+        </Tooltip>
         <button
           onClick={() => setAsOfDate(null)}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
@@ -1114,14 +1220,25 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             );
           })}
         </div>
-        <DatePicker size="small" value={asOfDate} onChange={(d) => setAsOfDate(d)} allowClear disabledDate={(d) => d.isAfter(dayjs(), 'day')} />
+        <DatePicker
+          size="small"
+          placeholder="Earlier date…"
+          value={asOfDate}
+          onChange={(d) => setAsOfDate(d)}
+          allowClear
+          // Only the past: this rewinds a record of what happened, so a future
+          // date has nothing to show and would read as scheduling.
+          disabledDate={(d) => d.isAfter(dayjs(), 'day')}
+        />
         {asOfDate && (
           <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
             As of {asOfDate.format('MMM D, YYYY')} · <button className="underline hover:no-underline" onClick={() => setAsOfDate(null)}>back to live</button>
           </span>
         )}
         <span className="ml-auto text-[11px] text-slate-400 dark:text-slate-500 hidden lg:inline">
-          {progressView === 'flow' ? 'Drag or scroll to move · click a card for details' : 'Agendas by target meeting date · click a dot for details'}
+          {progressView === 'flow'
+            ? 'Drag or scroll to move · click a card for details'
+            : 'Calendar: meeting dates and the decisions taken · Rewind: how the workflow stood on a past day'}
         </span>
       </div>
 
@@ -1158,7 +1275,13 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
       })()}
 
       {progressView === 'calendar' && (
-        <Card variant="borderless" className="agenda-cal flex-1 overflow-auto shadow-inner bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl">
+        <Card
+          variant="borderless"
+          className="agenda-cal flex-1 min-h-0 flex flex-col overflow-hidden shadow-inner bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl"
+          // The card owns the leftover height and hands it to the grid, which is
+          // what makes the month fit the screen instead of running past the fold.
+          styles={{ body: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 16 } }}
+        >
           <style>{`
             .agenda-cal .ant-picker-calendar-date { border-radius: 8px; transition: background .15s ease, border-color .15s ease; }
             .agenda-cal .ant-picker-cell-in-view .ant-picker-calendar-date:hover { background: rgba(99,102,241,.06); }
@@ -1173,9 +1296,33 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             .dark .agenda-cal .ant-picker-calendar-date-today { background: rgba(129,140,248,.08); }
             .dark .agenda-cal .ant-picker-cell-selected .ant-picker-calendar-date { background: rgba(129,140,248,.18) !important; }
             .dark .agenda-cal .ant-picker-cell:not(.ant-picker-cell-in-view) .ant-picker-calendar-date-value { color: #475569; }
+
+            /* Fit the month to the space it has. antd sizes a fullscreen calendar
+               from its cells — a fixed 86px of content per day, so six weeks decide
+               the height and the page scrolls. Here the grid takes the card's
+               leftover height, the rows share it, and a day with more entries than
+               fit scrolls inside its own cell. */
+            .agenda-cal .cal-grid { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+            .agenda-cal .cal-grid .ant-picker-calendar,
+            .agenda-cal .cal-grid .ant-picker-calendar .ant-picker-panel {
+              height: 100%; display: flex; flex-direction: column; min-height: 0;
+            }
+            .agenda-cal .cal-grid .ant-picker-calendar .ant-picker-body { flex: 1; min-height: 0; padding: 0; }
+            .agenda-cal .cal-grid table.ant-picker-content { height: 100%; table-layout: fixed; }
+            .agenda-cal .cal-grid .ant-picker-cell { vertical-align: top; }
+            .agenda-cal .cal-grid .ant-picker-calendar-date {
+              height: 100%; display: flex; flex-direction: column; min-height: 0; padding-top: 2px;
+            }
+            .agenda-cal .cal-grid .ant-picker-calendar-date-content {
+              height: auto !important; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin;
+            }
+            .agenda-cal .cal-grid .ant-picker-calendar-date-content::-webkit-scrollbar { width: 4px; }
+            .agenda-cal .cal-grid .ant-picker-calendar-date-content::-webkit-scrollbar-thumb {
+              background: rgba(100,116,139,.35); border-radius: 4px;
+            }
           `}</style>
           {/* --- Header: month navigation, mode switch, status filter --------- */}
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-3">
+          <div className="shrink-0 flex flex-wrap items-center gap-2 sm:gap-3 mb-3">
             <div className="flex items-center gap-1">
               <Button size="small" type="text" aria-label="Previous month" onClick={() => setCalMonth(m => m.subtract(1, 'month'))}>‹</Button>
               <span className="text-sm font-bold text-slate-800 dark:text-slate-100 min-w-[130px] text-center tabular-nums">
@@ -1236,15 +1383,18 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             </div>
           </div>
 
-          <div className="inline-flex flex-wrap items-center gap-4 px-3 py-1.5 mb-3 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700 rounded-lg">
+          <div className="shrink-0 inline-flex flex-wrap items-center gap-4 px-3 py-1.5 mb-3 text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-700 rounded-lg">
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-indigo-500" /> Meeting date (dot colored by status)</span>
             <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-full border-2 border-sky-400" /> Created date</span>
-            <span className="hidden sm:inline text-slate-400 dark:text-slate-500">Click a day to see everything scheduled on it</span>
+            {/* Square, not a dot: decisions are a different kind of thing from the
+                dates an agenda is merely plotted on, and each action has its own hue. */}
+            <span className="inline-flex items-center gap-1.5"><span className="w-2 h-2 rounded-sm bg-sky-500" /> Decision taken — square, coloured by action</span>
+            <span className="hidden sm:inline text-slate-400 dark:text-slate-500">Click a day for everything scheduled on it and everything that happened</span>
           </div>
 
           {/* --- Month grid (hidden on phones, where Schedule reads better) --- */}
           {calMode === 'month' && (
-            <div className="hidden sm:block">
+            <div className="hidden sm:block cal-grid">
               <Calendar
                 fullscreen
                 value={calMonth}
@@ -1255,10 +1405,60 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
                 headerRender={() => null}
                 cellRender={(current: Dayjs, info) => {
                   if (info.type !== 'date') return info.originNode;
-                  const entries = calEntriesFor(current.format('YYYY-MM-DD'));
-                  if (!entries.length) return null;
+                  const day = current.format('YYYY-MM-DD');
+                  const entries = calEntriesFor(day);
+                  const events = eventsFor(day);
+                  if (!entries.length && !events.length) return null;
                   return (
                     <div className="flex flex-col gap-0.5">
+                      {/* What happened on the day, above what is merely scheduled
+                          for it: a decision is the news, a meeting date is a plan. */}
+                      {events.slice(0, 2).map(({ item, entry, at }) => {
+                        const color = ACTION_COLOR[entry.action] || '#94a3b8';
+                        return (
+                          <Popover
+                            key={`${entry.id}-${item.id}`}
+                            content={(
+                              <div className="text-xs max-w-[260px]">
+                                <div className="font-semibold text-slate-800 dark:text-slate-100 break-words">{item.title}</div>
+                                <div className="mt-1 text-slate-700 dark:text-slate-200">
+                                  <span className="font-semibold">{entry.user}</span>
+                                  {entry.role ? <span className="text-slate-400"> ({entry.role})</span> : null}
+                                  {' '}{actionPhrase(entry.action)} it
+                                </div>
+                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  {dayjs(at).format('h:mm A')} · {item.departmentName || '—'}
+                                </div>
+                                {entry.comment && (
+                                  <div className="mt-1 text-[11px] italic text-slate-600 dark:text-slate-300 border-l-2 pl-1.5" style={{ borderColor: color }}>
+                                    “{entry.comment}”
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          >
+                            <button
+                              onClick={(ev) => { ev.stopPropagation(); setSelectedAgenda(item); }}
+                              className="flex items-center gap-1.5 text-left w-full rounded-md px-1.5 py-[3px] transition-colors hover:brightness-95 dark:hover:brightness-125"
+                              style={{ background: `${color}1f` }}
+                            >
+                              <span className="w-1.5 h-1.5 rounded-sm shrink-0" style={{ background: color }} />
+                              <span className="text-[10px] font-bold truncate" style={{ color }}>
+                                {entry.action}
+                              </span>
+                              <span className="text-[10px] truncate text-slate-600 dark:text-slate-300">
+                                {entry.user}
+                              </span>
+                            </button>
+                          </Popover>
+                        );
+                      })}
+                      {events.length > 2 && (
+                        <span className="text-[9px] font-semibold text-emerald-600 dark:text-emerald-400 pl-1">
+                          +{events.length - 2} more decisions
+                        </span>
+                      )}
+
                       {entries.slice(0, 3).map((e, i) => (
                         <Popover
                           key={`${e.item.id}-${e.kind}-${i}`}
@@ -1368,17 +1568,60 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
 
           {/* --- Selected day panel ------------------------------------------- */}
           {calDay && calMode === 'month' && (
-            <div className="hidden sm:block mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            // Capped and scrollable: a busy day used to grow this panel until it
+            // pushed the month grid off the bottom of the screen.
+            <div className="hidden sm:block shrink-0 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 max-h-[34%] overflow-y-auto">
               <div className="flex items-center justify-between gap-2 mb-2">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
                   {dayjs(calDay).format('dddd, D MMMM YYYY')}
                 </span>
                 <Button size="small" type="text" onClick={() => setCalDay(null)}>Clear</Button>
               </div>
+
+              {/* What happened on this day, in this workflow. */}
+              {eventsFor(calDay).length > 0 && (
+                <div className="mb-3">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1.5">
+                    Activity ({eventsFor(calDay).length})
+                  </div>
+                  <div className="space-y-1">
+                    {eventsFor(calDay).map(({ item, entry, at }) => {
+                      const color = ACTION_COLOR[entry.action] || '#94a3b8';
+                      return (
+                        <button
+                          key={`${entry.id}-${item.id}`}
+                          onClick={() => setSelectedAgenda(item)}
+                          className="w-full text-left flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                        >
+                          <span className="w-2 h-2 rounded-sm shrink-0 mt-1" style={{ background: color }} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-[11px] text-slate-700 dark:text-slate-200 leading-snug">
+                              <span className="font-semibold">{entry.user}</span>
+                              {entry.role ? <span className="text-slate-400 dark:text-slate-500"> ({entry.role})</span> : null}
+                              {' '}{actionPhrase(entry.action)}{' '}
+                              <span className="font-semibold text-indigo-600 dark:text-indigo-400 break-words">{item.title}</span>
+                            </span>
+                            <span className="block text-[10px] text-slate-400 dark:text-slate-500">
+                              {dayjs(at).format('h:mm A')}
+                              {entry.comment ? ` · “${entry.comment}”` : ''}
+                            </span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {calEntriesFor(calDay).length === 0 ? (
-                <div className="text-xs text-slate-400 dark:text-slate-500">Nothing scheduled on this day.</div>
+                eventsFor(calDay).length === 0 && (
+                  <div className="text-xs text-slate-400 dark:text-slate-500">Nothing scheduled or decided on this day.</div>
+                )
               ) : (
                 <div className="grid gap-1.5 sm:grid-cols-2">
+                  <div className="sm:col-span-2 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Scheduled ({calEntriesFor(calDay).length})
+                  </div>
                   {calEntriesFor(calDay).map((e, i) => {
                     const s = statusOf(e.item.status);
                     return (
@@ -1577,6 +1820,60 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
           </div>
         )}
       </Modal>
+
+      {/* What a counter counted. Opened by clicking one of the status chips. */}
+      <Drawer
+        open={!!statusFocus}
+        onClose={() => setStatusFocus(null)}
+        placement="right"
+        width={420}
+        title={statusFocus ? `${statusFocus} · ${focusedItems.length}` : ''}
+        styles={{ body: { padding: 16 } }}
+      >
+        {statusFocus && (
+          <>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mb-3">
+              {statusFocus === 'Draft'
+                ? 'Drafts in this workflow’s departments that have not been submitted into it yet.'
+                : bucketHint(statusFocus, permissions)}
+            </p>
+            {focusedItems.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Nothing in this bucket" />
+            ) : (
+              <div className="space-y-2">
+                {focusedItems.map(item => (
+                  <button
+                    key={item.id}
+                    onClick={() => {
+                      setStatusFocus(null);
+                      setSelectedAgendaIdForReview(item.id);
+                      setActiveModule('agenda');
+                    }}
+                    className="w-full text-left rounded-xl border border-slate-200 dark:border-slate-700 p-3 transition-all hover:-translate-y-px hover:shadow-sm hover:border-indigo-300 dark:hover:border-indigo-700"
+                  >
+                    <div className="font-semibold text-sm text-slate-800 dark:text-slate-100 leading-snug break-words">
+                      {item.title}
+                    </div>
+                    <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="truncate">{item.departmentName}</span>
+                      {item.currentStage && <span className="truncate">{item.currentStage}</span>}
+                      {/* The item's own status, which for a non-overseer can differ
+                          from the bucket it was counted in — say so rather than
+                          leaving the two silently at odds. */}
+                      {item.status !== statusFocus && (
+                        <span className="text-slate-500 dark:text-slate-400">status: {item.status}</span>
+                      )}
+                    </div>
+                    <div className="mt-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      Open agenda →
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </Drawer>
     </div>
   );
 };

@@ -7,7 +7,6 @@ import {
   DownloadOutlined, CalendarOutlined, FilterOutlined, SearchOutlined,
   ArrowRightOutlined, TableOutlined, HistoryOutlined,
 } from '@ant-design/icons';
-import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
 import { agendaApi } from '../lib/services';
 import { auditEntryAdapter } from '../lib/adapters';
@@ -52,7 +51,6 @@ const StatusChange: React.FC<{ entry: AuditLogEntry }> = ({ entry }) => {
 };
 
 export const ReportsView: React.FC = () => {
-  const { departments } = useApp();
   const { permissions } = useAuth();
   const { message } = App.useApp();
   const [entries, setEntries] = useState<AuditLogEntry[]>([]);
@@ -62,7 +60,13 @@ export const ReportsView: React.FC = () => {
   const [searchText, setSearchText] = useState('');
   const [view, setView] = useState<'table' | 'timeline'>('table');
 
-  const activeFilterCount = [searchText, filterAction !== 'All', filterDept !== 'All'].filter(Boolean).length;
+  /** Slug for the exported filename, so a download states the scope it covers. */
+  const SCOPE_SLUG: Record<string, string> = {
+    all: 'organisation',
+    department: 'department',
+    assigned: 'my-items',
+    published: 'published',
+  };
   const clearFilters = () => {
     setSearchText('');
     setFilterAction('All');
@@ -94,11 +98,35 @@ export const ReportsView: React.FC = () => {
     return () => { active = false; };
   }, [message]);
 
+  // ---- What this log can actually contain, for this reader ----
+  //
+  // The server scopes the feed to the agendas this user may read, so the shape of
+  // the page has to follow it. Offering all thirty departments to a Creator whose
+  // trail only ever holds their own — or to a Department Admin who has exactly
+  // one — is a filter with one live option and twenty-nine dead ones. The list is
+  // therefore derived from the events in hand rather than from the org roster.
+  const departmentsInLog = useMemo(() => {
+    const names = new Set<string>();
+    entries.forEach(e => { if (e.departmentName) names.add(e.departmentName); });
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [entries]);
+
+  // Below two departments there is nothing to choose between, and nothing for a
+  // Department column to distinguish.
+  const spansDepartments = departmentsInLog.length > 1;
+  // Held rather than reset in an effect, so a filter set at "all" scope survives
+  // being hidden and returns if the log widens again.
+  const effectiveDept = spansDepartments ? filterDept : 'All';
+
+  // Counts the department filter only while it is on screen, so the badge cannot
+  // advertise a filter the reader has no control for.
+  const activeFilterCount = [searchText, filterAction !== 'All', effectiveDept !== 'All'].filter(Boolean).length;
+
   const filteredHistory = useMemo(
     () =>
       entries.filter(item => {
         const actionMatch = filterAction === 'All' || item.action === filterAction;
-        const deptMatch = filterDept === 'All' || item.departmentName === filterDept;
+        const deptMatch = effectiveDept === 'All' || item.departmentName === effectiveDept;
         const q = searchText.toLowerCase();
         const textMatch =
           item.agendaTitle.toLowerCase().includes(q) ||
@@ -107,7 +135,7 @@ export const ReportsView: React.FC = () => {
           (item.stageName || '').toLowerCase().includes(q);
         return actionMatch && deptMatch && textMatch;
       }),
-    [entries, filterAction, filterDept, searchText]
+    [entries, filterAction, effectiveDept, searchText]
   );
 
   const handleExportCsv = () => {
@@ -133,7 +161,10 @@ export const ReportsView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `audit-log-${new Date().toISOString().slice(0, 10)}.csv`;
+    // The scope is in the filename: this file is the record of what *this* reader
+    // could see, and unlabelled it would be indistinguishable from the city-wide log.
+    const scopeSlug = SCOPE_SLUG[permissions?.data_scope || ''] || 'scoped';
+    a.download = `audit-log-${scopeSlug}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -166,7 +197,10 @@ export const ReportsView: React.FC = () => {
         </span>
       )
     },
-    {
+    // A column that reads the same on every row tells the reader nothing and takes
+    // 180px from the ones that do. The scope chip in the header already says which
+    // department a single-department log belongs to.
+    ...(spansDepartments ? [{
       title: 'Department',
       dataIndex: 'departmentName',
       key: 'departmentName',
@@ -177,7 +211,7 @@ export const ReportsView: React.FC = () => {
           ? <span className="block truncate" title={name}>{name}</span>
           : <span className="text-slate-400 dark:text-slate-400">—</span>
       ),
-    },
+    }] : []),
     {
       title: 'Action Executive',
       dataIndex: 'user',
@@ -312,7 +346,7 @@ export const ReportsView: React.FC = () => {
             )}
           </div>
           <Row gutter={[16, 16]} align="middle">
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={spansDepartments ? 8 : 12}>
               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Search Keywords</span>
               <Input
                 className={searchText ? 'filter-active' : ''}
@@ -323,7 +357,7 @@ export const ReportsView: React.FC = () => {
                 allowClear
               />
             </Col>
-            <Col xs={24} sm={8}>
+            <Col xs={24} sm={spansDepartments ? 8 : 12}>
               <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Action Type</span>
               <Select
                 value={filterAction}
@@ -336,19 +370,23 @@ export const ReportsView: React.FC = () => {
                 ))}
               </Select>
             </Col>
-            <Col xs={24} sm={8}>
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Sponsoring Department</span>
-              <Select
-                value={filterDept}
-                onChange={setFilterDept}
-                className={`w-full ${filterDept !== 'All' ? 'filter-active' : ''}`}
-              >
-                <Select.Option value="All">All Departments</Select.Option>
-                {departments.map(d => (
-                  <Select.Option key={d.id} value={d.name}>{d.name}</Select.Option>
-                ))}
-              </Select>
-            </Col>
+            {/* Only where there is a choice to make. The options come from the log
+                itself, so every one of them can return rows. */}
+            {spansDepartments && (
+              <Col xs={24} sm={8}>
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 block mb-1">Sponsoring Department</span>
+                <Select
+                  value={filterDept}
+                  onChange={setFilterDept}
+                  className={`w-full ${filterDept !== 'All' ? 'filter-active' : ''}`}
+                >
+                  <Select.Option value="All">All Departments</Select.Option>
+                  {departmentsInLog.map(name => (
+                    <Select.Option key={name} value={name}>{name}</Select.Option>
+                  ))}
+                </Select>
+              </Col>
+            )}
           </Row>
         </div>
       </Card>
@@ -395,7 +433,7 @@ export const ReportsView: React.FC = () => {
                   </CardField>
                   {e.stageName && <CardField label="Stage">{e.stageName}</CardField>}
                   <CardField label="Status"><StatusChange entry={e} /></CardField>
-                  {e.departmentName && <CardField label="Dept">{e.departmentName}</CardField>}
+                  {spansDepartments && e.departmentName && <CardField label="Dept">{e.departmentName}</CardField>}
                 </div>
                 {e.comment && (
                   <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs italic text-slate-500 dark:text-slate-400 break-words">
@@ -446,7 +484,7 @@ export const ReportsView: React.FC = () => {
                               </span>
                             )}
                             <StatusChange entry={e} />
-                            {e.departmentName && (
+                            {spansDepartments && e.departmentName && (
                               <span className="text-[10px] text-slate-400 dark:text-slate-500 truncate">{e.departmentName}</span>
                             )}
                           </div>

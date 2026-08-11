@@ -58,6 +58,8 @@ export interface Workflow {
   departmentIds?: string[];    // multi-department scope (empty -> org-wide)
   departmentNames?: string[];
   meetingType?: string; // 'City Council' | 'Planning Commission'
+  /** ISO creation timestamp, kept so the list can lead with the newest. */
+  createdAtIso?: string;
   stages: WorkflowStage[];
 }
 

@@ -3,41 +3,19 @@
 import React from 'react';
 import { usePathname } from 'next/navigation';
 import { App, ConfigProvider, theme as antdTheme, Spin } from 'antd';
-import { AppProvider, useApp } from '../context/AppContext';
+import { AppProvider } from '../context/AppContext';
 import { AuthProvider, useAuth } from '../context/AuthContext';
+import { ThemeProvider, useTheme } from '../context/ThemeContext';
+import { buildAntdTheme } from '../lib/antdTheme';
 import { LoginView } from './LoginView';
 
+/** antd + Tailwind wired to the user's theme. Used by every signed-in screen and
+ *  by the admin portal, so both follow the same preference. */
 const AntdThemeWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { theme } = useApp();
+  const { theme } = useTheme();
 
   return (
-    <ConfigProvider
-      theme={{
-        algorithm: theme === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: '#6366f1',
-          colorSuccess: '#10b981',
-          colorWarning: '#f59e0b',
-          colorError: '#ef4444',
-          colorInfo: '#3b82f6',
-          borderRadius: 10,
-          fontFamily: 'var(--font-geist-sans), Arial, sans-serif',
-        },
-        components: {
-          Button: {
-            controlHeight: 38,
-            paddingInline: 20,
-          },
-          Table: {
-            headerBg: theme === 'dark' ? '#1f2937' : '#f9fafb',
-            headerColor: theme === 'dark' ? '#f3f4f6' : '#1f2937',
-          },
-          Card: {
-            headerBg: theme === 'dark' ? '#1e293b' : '#f8fafc',
-          }
-        }
-      }}
-    >
+    <ConfigProvider theme={buildAntdTheme(theme)}>
       <App>
         <div className={`${theme === 'dark' ? 'dark' : ''} min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100`}>
           {children}
@@ -64,21 +42,29 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     );
   }
 
+  // The admin portal (/admin) gates itself — it signs a user in and then checks
+  // that they administer the organisation — so it renders instead of, not behind,
+  // the staff login below. It gets the themed provider because a preference set
+  // while signing in should be the one the workspace opens with.
+  if (pathname?.startsWith('/admin')) {
+    return <AntdThemeWrapper>{children}</AntdThemeWrapper>;
+  }
+
   if (loading) {
     return (
-      <ConfigProvider theme={{ algorithm: antdTheme.darkAlgorithm, token: { colorPrimary: '#6366f1' } }}>
-        <div className="min-h-screen flex items-center justify-center bg-slate-950">
+      <AntdThemeWrapper>
+        <div className="min-h-screen flex items-center justify-center">
           <Spin size="large" />
         </div>
-      </ConfigProvider>
+      </AntdThemeWrapper>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <ConfigProvider theme={{ algorithm: antdTheme.darkAlgorithm, token: { colorPrimary: '#6366f1', borderRadius: 10 } }}>
+      <AntdThemeWrapper>
         <LoginView />
-      </ConfigProvider>
+      </AntdThemeWrapper>
     );
   }
 
@@ -91,8 +77,12 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
 
 export const ClientWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return (
-    <AuthProvider>
-      <AuthGate>{children}</AuthGate>
-    </AuthProvider>
+    // Theme sits outside the auth gate so the screens shown *before* sign-in can
+    // read and change it.
+    <ThemeProvider>
+      <AuthProvider>
+        <AuthGate>{children}</AuthGate>
+      </AuthProvider>
+    </ThemeProvider>
   );
 };

@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Card, Button, Space, Tag, Avatar, Input, Select, Modal, Form, Popconfirm, App, Row, Col } from "antd";
 import type { TableProps } from "antd";
 import { ResponsiveTable } from "./ResponsiveTable";
+import { ScrollUpDown } from "./ScrollUpDown";
 import { PlusOutlined, UserOutlined, MailOutlined, PhoneOutlined, EditOutlined, SearchOutlined, FilterOutlined, StopOutlined, CheckCircleOutlined } from "@ant-design/icons";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "../context/AuthContext";
@@ -395,6 +396,8 @@ export const MembersView: React.FC = () => {
           </Row>
         </Form>
       </Modal>
+
+      <ScrollUpDown />
     </div>
   );
 };

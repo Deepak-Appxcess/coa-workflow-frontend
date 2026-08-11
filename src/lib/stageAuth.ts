@@ -19,6 +19,62 @@ export const findCurrentStage = (
 };
 
 /**
+ * Whether the stage names this user — by role, by department, or by name.
+ *
+ * Exported because callers need it per stage, not just for the current one: the
+ * agenda board asks "which stage was mine?" in order to tell whether an item has
+ * moved past it.
+ */
+export const stageNamesUser = (stage: WorkflowStage, user: StageAuthUser | null | undefined): boolean => {
+  // Role-based.
+  if (stage.assignedRoles.includes(user?.role || '')) return true;
+
+  // Department / member-based (empty memberIds = the whole department qualifies).
+  for (const d of stage.assignedDepartments || []) {
+    const memberIds = d.memberIds || [];
+    if (memberIds.length) {
+      if (memberIds.includes(String(user?.id))) return true;
+    } else if (d.departmentId && String(user?.department_id) === String(d.departmentId)) {
+      return true;
+    }
+  }
+
+  // Explicitly resolved members on the stage.
+  return (stage.assignedUserIds || []).includes(String(user?.id));
+};
+
+/** Nobody was assigned to the stage, so the backend lets anyone act on it. */
+const stageIsUnrestricted = (stage: WorkflowStage): boolean =>
+  !stage.assignedRoles.length &&
+  !(stage.assignedDepartments || []).length &&
+  !(stage.assignedUserIds || []).length;
+
+/**
+ * Whether reviewing is part of this user's job — named on any stage of any
+ * workflow.
+ *
+ * `canActOnCurrentStage` answers "may they decide *this* item"; this answers "do
+ * they review at all", which is what a dashboard needs in order to lay out its
+ * sections. Asking the per-item question of a list instead would make the review
+ * queue appear and vanish as items moved through it, and would hide it from a
+ * reviewer whose queue happens to be empty right now.
+ *
+ * Unrestricted stages deliberately do NOT count here, though they do in
+ * `canActOnCurrentStage`. A stage with nobody assigned is a gap in the workflow's
+ * configuration, not a declaration that all ten roles are reviewers — counting it
+ * would hand every Viewer a review queue. Nothing is hidden by the distinction:
+ * an item on such a stage still reaches whoever can act on it through the personal
+ * work queue, which asks the per-item question.
+ */
+export const isStageParticipant = (
+  workflows: Workflow[],
+  user: StageAuthUser | null | undefined
+): boolean => {
+  if (user?.is_superuser || user?.role === 'Super Admin') return true;
+  return workflows.some(w => w.stages.some(s => stageNamesUser(s, user)));
+};
+
+/**
  * Whether this user may approve/reject the item at its current stage.
  *
  * Mirrors `_user_authorized_for_stage` in the backend's agenda_service EXACTLY:
@@ -47,27 +103,5 @@ export const canActOnCurrentStage = (
   // Stage exists but isn't visible/resolvable for this user -> not authorized.
   if (!stage) return false;
 
-  const depts = stage.assignedDepartments || [];
-  const explicitUsers = stage.assignedUserIds || [];
-
-  // Role-based.
-  if (stage.assignedRoles.includes(user?.role || '')) return true;
-
-  // Department / member-based (empty memberIds = the whole department qualifies).
-  for (const d of depts) {
-    const memberIds = d.memberIds || [];
-    if (memberIds.length) {
-      if (memberIds.includes(String(user?.id))) return true;
-    } else if (d.departmentId && String(user?.department_id) === String(d.departmentId)) {
-      return true;
-    }
-  }
-
-  // Explicitly resolved members on the stage.
-  if (explicitUsers.includes(String(user?.id))) return true;
-
-  // Unrestricted stage (nothing assigned) stays permissive, matching the backend.
-  if (!stage.assignedRoles.length && !depts.length && !explicitUsers.length) return true;
-
-  return false;
+  return stageNamesUser(stage, user) || stageIsUnrestricted(stage);
 };

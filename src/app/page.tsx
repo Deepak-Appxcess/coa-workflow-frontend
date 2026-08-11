@@ -1,7 +1,7 @@
 "use client";
 
 import React from 'react';
-import { Layout, Menu, Button, Space, Avatar, Badge, Breadcrumb, Dropdown, Drawer, Grid, Result } from 'antd';
+import { Layout, Menu, Button, Avatar, Badge, Breadcrumb, Dropdown, Drawer, Grid, Result } from 'antd';
 import {
   DashboardOutlined,
   ApartmentOutlined,
@@ -20,6 +20,7 @@ import {
   CheckCircleOutlined,
   LockOutlined,
   MenuOutlined,
+  SearchOutlined,
   LogoutOutlined
 } from '@ant-design/icons';
 import { useApp, ModuleType } from '../context/AppContext';
@@ -39,6 +40,7 @@ import { MergeView } from '../components/MergeView';
 import { ReportsView } from '../components/ReportsView';
 import { SettingsView } from '../components/SettingsView';
 import { GlobalSearch } from '../components/GlobalSearch';
+import { BackButton } from '../components/BackButton';
 
 const { Header, Sider, Content } = Layout;
 
@@ -58,6 +60,8 @@ export default function Home() {
   const { user, permissions, logout } = useAuth();
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [navOpen, setNavOpen] = React.useState(false);
+  // Phone-width search sheet; above `md` the field lives in the header itself.
+  const [searchOpen, setSearchOpen] = React.useState(false);
 
   // Below `lg` the sidebar becomes a slide-over drawer instead of eating a third
   // of a phone screen. `mounted` keeps the first client render matching the server
@@ -72,7 +76,9 @@ export default function Home() {
   React.useEffect(() => {
     let active = true;
     const deptId = (user as { department_id?: number | string } | null)?.department_id;
-    if (!deptId) { setMeetingInviteCount(0); return; }
+    // The meetings list is module-gated server-side, so asking without the module
+    // is a guaranteed 403 on every navigation. Skip it instead of swallowing it.
+    if (!deptId || !canOpenModule(permissions, 'meetings')) { setMeetingInviteCount(0); return; }
     (async () => {
       try {
         const meetings = await meetingApi.list();
@@ -85,7 +91,7 @@ export default function Home() {
       } catch { /* silent — badge just stays 0 */ }
     })();
     return () => { active = false; };
-  }, [user, activeModule]);
+  }, [user, permissions, activeModule]);
 
   const initials = user
     ? `${user.first_name?.[0] ?? ''}${user.last_name?.[0] ?? ''}`.toUpperCase()
@@ -261,8 +267,11 @@ export default function Home() {
 
       <Layout className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden">
         {/* Top Header */}
+        {/* One row at every width. The search box used to be given a full-width
+            row of its own below `md`, which is what made the header two lines on a
+            phone; it is now a button there that opens the same search in a sheet. */}
         <Header
-          className={`min-h-16 !h-auto md:!h-16 flex flex-wrap md:flex-nowrap items-center gap-2 md:gap-3 px-3 sm:px-6 py-2 md:py-0 leading-normal border-b ${theme === 'dark'
+          className={`!h-16 flex flex-nowrap items-center gap-1 sm:gap-2 md:gap-3 px-2 sm:px-6 leading-normal border-b ${theme === 'dark'
               ? 'bg-slate-950 border-slate-900'
               : 'bg-white border-slate-200'
             }`}
@@ -278,6 +287,10 @@ export default function Home() {
             />
           )}
 
+          {/* Back sits with the breadcrumb because it moves along the same path:
+              one step up the trail the breadcrumb is showing. */}
+          <BackButton />
+
           {/* Breadcrumb path. Truncates rather than wrapping so the header stays
               one row on narrow screens. */}
           <div className="min-w-0 shrink truncate">
@@ -288,23 +301,32 @@ export default function Home() {
               workflows, departments and members. On phones it drops to its own
               full-width row (order-3) so it never crowds the breadcrumb/icons.
               `leading-normal` stops the Header's 64px line-height stretching it. */}
-          <div className="order-3 md:order-2 w-full md:flex-1 min-w-0 flex items-center md:justify-center md:px-6 leading-normal">
-            <div className="w-full md:max-w-md min-w-0">
+          <div className="hidden md:flex flex-1 min-w-0 items-center justify-center px-6 leading-normal">
+            <div className="w-full max-w-md min-w-0">
               <GlobalSearch />
             </div>
           </div>
 
           {/* Right Header Options */}
-          <Space size={16} className="order-2 md:order-3 ml-auto md:ml-0">
-            
+          <div className="flex items-center gap-0.5 sm:gap-3 ml-auto md:ml-0 shrink-0">
+            {/* Search, where the full field will not fit. */}
+            <Button
+              type="text"
+              shape="circle"
+              className="md:hidden"
+              aria-label="Search"
+              icon={<SearchOutlined className="text-lg" />}
+              onClick={() => setSearchOpen(true)}
+            />
 
-            {/* Notification Bell */}
+            {/* Notification Bell — the first thing to go when space is short. */}
               <Button
                 type="text"
                 shape="circle"
+                className="hidden sm:inline-flex"
                 icon={<BellOutlined className="text-lg" />}
               />
-            
+
 
             {/* Dark/Light Mode Toggle */}
             <Button
@@ -346,7 +368,7 @@ export default function Home() {
                 ],
               }}
             >
-              <div className="flex items-center gap-3 pl-2 border-l border-slate-200/20 dark:border-slate-700/20 cursor-pointer">
+              <div className="flex items-center gap-3 sm:pl-2 sm:border-l border-slate-200/20 dark:border-slate-700/20 cursor-pointer">
                 <Avatar src={user?.avatar_url || undefined} className="bg-indigo-500 text-white">
                   {initials || <UserOutlined />}
                 </Avatar>
@@ -356,8 +378,21 @@ export default function Home() {
                 </div>
               </div>
             </Dropdown>
-          </Space>
+          </div>
         </Header>
+
+        {/* Search on a phone: the same component, given the width it needs in a
+            sheet rather than squeezed into a header row it cannot fit. */}
+        <Drawer
+          open={searchOpen}
+          onClose={() => setSearchOpen(false)}
+          placement="top"
+          height="auto"
+          closable={false}
+          styles={{ body: { padding: 12 } }}
+        >
+          <GlobalSearch onNavigate={() => setSearchOpen(false)} />
+        </Drawer>
 
         {/* Page Content View */}
         <Content

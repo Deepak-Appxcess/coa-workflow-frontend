@@ -13,6 +13,7 @@ import {
 } from '@ant-design/icons';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
+import { can } from '../lib/rbac';
 import { meetingApi, ApiMeeting, MeetingDeptStatus } from '../lib/services';
 import { ApiError } from '../lib/api';
 
@@ -21,12 +22,13 @@ const meetingStatusColor = (s: string) => (s === 'Open' ? 'processing' : s === '
 
 export const MeetingsView: React.FC = () => {
   const { departments } = useApp();
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const { message } = App.useApp();
 
-  const isAdmin = user?.is_superuser || user?.role === 'Super Admin' || user?.role === 'Admin' || user?.role === 'Department Admin';
-  const isCityClerk = user?.role === 'City Clerk';
-  const canManage = isAdmin || isCityClerk;
+  // Scheduling and cancelling meetings is one capability, checked by the API on
+  // every write here — read it from the envelope rather than re-deriving it from
+  // role names, which is how the two drifted apart in the first place.
+  const canManage = can(permissions, 'meeting.manage');
   const myDeptId = (user as { department_id?: number | string } | null)?.department_id;
 
   const [meetings, setMeetings] = useState<ApiMeeting[]>([]);

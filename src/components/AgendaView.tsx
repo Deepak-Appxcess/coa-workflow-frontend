@@ -1,13 +1,15 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Upload, Modal, Switch } from 'antd';
+import { Card, Button, Space, Tag, Row, Col, Form, Input, Select, DatePicker, Divider, Timeline, Popconfirm, Spin, Empty, App, Segmented, Upload, Modal, Switch, Popover, Drawer, Tooltip } from 'antd';
 import type { UploadProps } from 'antd';
 import {
   PlusOutlined,
   AppstoreOutlined,
   UnorderedListOutlined,
   CalendarOutlined,
+  LeftOutlined,
+  RightOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
   CloseCircleOutlined,
@@ -48,6 +50,7 @@ import { MediaManager } from './MediaManager';
 import { ScheduleManager } from './ScheduleManager';
 import { buildAgendaDocument, printAgendaDocument, parseTemplateSections } from '../lib/agendaDocument';
 import { canActOnCurrentStage } from '../lib/stageAuth';
+import { agendaBucketOf, bucketHint } from '../lib/agendaBuckets';
 
 // --------------------------------------------------------------------------- //
 // Continuous-document viewer persistence
@@ -157,6 +160,8 @@ export const AgendaView: React.FC = () => {
     const d = new Date();
     return { y: d.getFullYear(), m: d.getMonth() };
   });
+  // Day whose full list is open in the calendar's side panel (YYYY-MM-DD).
+  const [calDayOpen, setCalDayOpen] = useState<string | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
   const [newCommentsText, setNewCommentsText] = useState('');
   const [recordingUrl, setRecordingUrl] = useState('');
@@ -955,6 +960,25 @@ export const AgendaView: React.FC = () => {
     { title: 'Published', status: 'Published', col: NEUTRAL_COL, dot: 'bg-indigo-500', accent: 'before:bg-indigo-500', badge: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-500/25 dark:text-indigo-200' },
   ];
 
+  // ---------------------------------------------------------------- Board buckets
+  //
+  // The five statuses are the *organisation's* view of an item: "Under Review"
+  // means some stage, somewhere, has still to sign off. Whoever runs the process
+  // needs exactly that. Whoever works inside it needs a different question
+  // answered — "is this still on me?" — and the raw status answers it wrongly: a
+  // Creator whose agenda cleared its first review reads "Under Review" as though
+  // nothing had happened, when their part is done and it is two stages further on.
+  //
+  // So the columns are filled from the reader's point of view. Overseers keep the
+  // literal statuses; everyone else gets their own part's state, and the column
+  // headers say which of the two they are looking at.
+  // The rule itself lives in `lib/agendaBuckets`, shared with the workflow
+  // tracker's counters: an item in "Approved" here must not read "Under Review"
+  // there.
+  const bucketCtx = { workflows, user, permissions };
+  const boardBucketOf = (item: AgendaItem): string => agendaBucketOf(item, bucketCtx);
+  const boardColumnHint = (status: string): string => bucketHint(status, permissions);
+
   const statusTagColor = (status: string): string => {
     if (status === 'Under Review') return 'warning';
     if (status === 'Approved') return 'success';
@@ -970,7 +994,9 @@ export const AgendaView: React.FC = () => {
       case 'Approved': return { label: 'Approved', cls: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200', dot: 'bg-emerald-500' };
       case 'Rejected': return { label: 'Rejected', cls: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200', dot: 'bg-rose-500' };
       case 'Published': return { label: 'Published', cls: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200', dot: 'bg-indigo-500' };
-      default: return { label: 'Draft', cls: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300', dot: 'bg-slate-400' };
+      // Draft was the one weak pair here — grey-on-grey next to the saturated
+      // text the other four use, and unreadable at the 10px the calendar sets it in.
+      default: return { label: 'Draft', cls: 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100', dot: 'bg-slate-500' };
     }
   };
   const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
@@ -1812,7 +1838,7 @@ export const AgendaView: React.FC = () => {
       {viewMode === 'board' && (
         <Row gutter={[16, 16]} wrap={false} className="overflow-x-auto pb-4">
           {boardColumns.map(col => {
-            const items = agendaItems.filter(item => item.status === col.status);
+            const items = agendaItems.filter(item => boardBucketOf(item) === col.status);
             return (
               <Col key={col.status} xs={20} sm={12} lg={5} style={{ flex: '1 0 0%', minWidth: '248px' }}>
                 {/* Height follows the window rather than a fixed 620px: the columns
@@ -1824,10 +1850,12 @@ export const AgendaView: React.FC = () => {
                     plain viewport-relative height there instead of a clipped one. */}
                 <div className={`rounded-2xl border shadow-sm flex flex-col h-[65vh] lg:h-[calc(100vh-208px)] min-h-[340px] overflow-hidden ${col.col}`}>
                   <div className="flex justify-between items-center px-4 py-3 bg-white/60 dark:bg-slate-950/30 backdrop-blur-sm border-b border-black/5 dark:border-white/10">
-                    <span className="flex items-center gap-2 font-bold text-sm text-slate-800 dark:text-slate-100">
-                      <span className={`w-2.5 h-2.5 rounded-full ${col.dot}`} />
-                      {col.title}
-                    </span>
+                    <Tooltip title={boardColumnHint(col.status)}>
+                      <span className="flex items-center gap-2 font-bold text-sm text-slate-800 dark:text-slate-100 cursor-help">
+                        <span className={`w-2.5 h-2.5 rounded-full ${col.dot}`} />
+                        {col.title}
+                      </span>
+                    </Tooltip>
                     <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${col.badge}`}>{items.length}</span>
                   </div>
                   <div className="flex-1 overflow-y-auto space-y-3 p-3">
@@ -1850,7 +1878,16 @@ export const AgendaView: React.FC = () => {
                             <span className="truncate">{item.currentStage || col.title}</span>
                           </div>
 
-                          <div className="font-semibold text-[13px] leading-snug text-slate-900 dark:text-slate-100 line-clamp-2 mb-2.5">{item.title}</div>
+                          <div className="font-semibold text-[13px] leading-snug text-slate-900 dark:text-slate-100 line-clamp-2 mb-2">{item.title}</div>
+
+                          {/* Sitting in a column its own status does not name. Said
+                              plainly on the card, so "Approved" here is never read as
+                              "finished" when later stages are still to come. */}
+                          {item.status !== col.status && (
+                            <div className="mb-2 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 rounded px-1.5 py-1 leading-snug">
+                              Your part is done — now with {item.currentStage || 'the next stage'}
+                            </div>
+                          )}
 
                           {/* Details */}
                           <div className="flex flex-col gap-1 text-[11px] text-slate-500 dark:text-slate-400 mb-2">
@@ -1916,32 +1953,116 @@ export const AgendaView: React.FC = () => {
           const d = new Date(agendaCalMonth.y, agendaCalMonth.m + delta, 1);
           setAgendaCalMonth({ y: d.getFullYear(), m: d.getMonth() });
         };
+        const now = new Date();
+        const onThisMonth = agendaCalMonth.y === now.getFullYear() && agendaCalMonth.m === now.getMonth();
         // Group agenda items by their due date (target meeting date).
         const byDate: Record<string, AgendaItem[]> = {};
         agendaItems.forEach(it => {
           const d = String(it.dueDate || '').slice(0, 10);
           if (d) (byDate[d] ||= []).push(it);
         });
+
+        const monthPrefix = `${agendaCalMonth.y}-${String(agendaCalMonth.m + 1).padStart(2, '0')}`;
+        const monthCount = Object.entries(byDate)
+          .filter(([d]) => d.startsWith(monthPrefix))
+          .reduce((n, [, items]) => n + items.length, 0);
+
+        const isOverdue = (dateStr: string, it: AgendaItem) =>
+          dateStr < todayStr && it.status !== 'Published';
+
+        const longDate = (dateStr: string) =>
+          new Date(`${dateStr}T00:00:00`).toLocaleDateString('en-US', {
+            weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+          });
+
+        const openDay = (dateStr: string) => setCalDayOpen(dateStr);
+        const openItem = (id: string) => {
+          setCalDayOpen(null);
+          setSelectedAgendaIdForReview(id);
+        };
+
+        // What a day looks like on hover: the whole day at a glance, without
+        // having to open it — how many items, in what states, and which ones.
+        const dayOverview = (dateStr: string, items: AgendaItem[]) => {
+          const counts = items.reduce<Record<string, number>>((acc, it) => {
+            acc[it.status] = (acc[it.status] || 0) + 1;
+            return acc;
+          }, {});
+          return (
+            <div className="w-64 max-w-[80vw]">
+              <div className="font-bold text-xs text-slate-900 dark:text-slate-50">{longDate(dateStr)}</div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 mb-2">
+                {items.length} agenda item{items.length === 1 ? '' : 's'} due
+              </div>
+              <div className="flex flex-wrap gap-1 mb-2">
+                {Object.entries(counts).map(([status, n]) => {
+                  const m = statusMeta(status);
+                  return (
+                    <span key={status} className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full ${m.cls}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full ${m.dot}`} />{m.label} {n}
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-1.5">
+                {items.slice(0, 4).map(it => (
+                  <div key={it.id} className="flex items-start gap-1.5">
+                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1.5 ${statusMeta(it.status).dot}`} />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">{it.title}</div>
+                      <div className="text-[10px] text-slate-600 dark:text-slate-400 truncate">
+                        {it.departmentName}
+                        {isOverdue(dateStr, it) && <span className="text-rose-600 dark:text-rose-400 font-semibold"> · Overdue</span>}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+                {items.length > 4 && (
+                  <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300">+{items.length - 4} more</div>
+                )}
+              </div>
+              <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold mt-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                Click the day to open all of them →
+              </div>
+            </div>
+          );
+        };
         // The month grid stretches to fill whatever height is left on screen, so the
         // calendar never runs past the fold: rows share the space evenly (1fr each)
         // and each day cell scrolls internally if it holds more items than it can show.
         const weekRows = Math.ceil((firstWeekday + daysInMonth) / 7);
         return (
+          <>
           <Card
             variant="borderless"
             className="shadow-sm agenda-calendar-card"
             styles={{ body: { padding: 16, height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } }}
             style={{ height: 'calc(100vh - 232px)', minHeight: 380 }}
           >
-            <div className="flex items-center justify-between gap-2 mb-2 shrink-0">
-              <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 m-0">{monthLabel} {agendaCalMonth.y}</h3>
-              <div className="flex items-center gap-2">
-                <Button size="small" onClick={() => shift(-1)}>‹ Prev</Button>
-                <Button size="small" onClick={() => { const d = new Date(); setAgendaCalMonth({ y: d.getFullYear(), m: d.getMonth() }); }}>Today</Button>
-                <Button size="small" onClick={() => shift(1)}>Next ›</Button>
+            <div className="flex items-center justify-between gap-2 mb-2 shrink-0 flex-wrap">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 m-0">{monthLabel} {agendaCalMonth.y}</h3>
+                {/* Says what changed when the month does — a month with nothing in
+                    it is otherwise indistinguishable from a button that did nothing. */}
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 m-0">
+                  {monthCount > 0
+                    ? `${monthCount} agenda item${monthCount === 1 ? '' : 's'} due this month`
+                    : `Nothing due in ${monthLabel}`}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Tooltip title="Previous month">
+                  <Button size="small" icon={<LeftOutlined />} aria-label="Previous month" onClick={() => shift(-1)} />
+                </Tooltip>
+                <Button size="small" onClick={() => setAgendaCalMonth({ y: now.getFullYear(), m: now.getMonth() })} disabled={onThisMonth}>
+                  Today
+                </Button>
+                <Tooltip title="Next month">
+                  <Button size="small" icon={<RightOutlined />} aria-label="Next month" onClick={() => shift(1)} />
+                </Tooltip>
               </div>
             </div>
-            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-400 dark:text-slate-500 mb-1 shrink-0">
+            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1 shrink-0">
               {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => <div key={d}>{d}</div>)}
             </div>
             <div
@@ -1954,16 +2075,61 @@ export const AgendaView: React.FC = () => {
                 const dateStr = `${agendaCalMonth.y}-${String(agendaCalMonth.m + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
                 const dayItems = byDate[dateStr] || [];
                 const isToday = dateStr === todayStr;
-                return (
-                  <div key={dayNum} className={`min-h-0 overflow-hidden rounded-lg border p-1 flex flex-col gap-0.5 ${isToday ? 'border-indigo-400 bg-indigo-50/40 dark:bg-indigo-500/10' : 'border-slate-100 dark:border-slate-800'}`}>
-                    <div className={`text-[11px] font-bold shrink-0 leading-none ${isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>{dayNum}</div>
+                const hasItems = dayItems.length > 0;
+                const overdueCount = dayItems.filter(it => isOverdue(dateStr, it)).length;
+
+                const cell = (
+                  <div
+                    key={dayNum}
+                    // The whole day opens its list. Days without items stay inert
+                    // rather than opening an empty panel.
+                    onClick={hasItems ? () => openDay(dateStr) : undefined}
+                    className={`min-h-0 overflow-hidden rounded-lg border p-1 flex flex-col gap-0.5 transition-colors ${
+                      isToday
+                        ? 'border-indigo-400 bg-indigo-50/40 dark:bg-indigo-500/10'
+                        : 'border-slate-100 dark:border-slate-800'
+                    } ${hasItems ? 'cursor-pointer hover:border-indigo-300 dark:hover:border-indigo-700 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/5' : ''}`}
+                  >
+                    <div className="flex items-center justify-between gap-1 shrink-0 leading-none">
+                      {/* A real button so the day is reachable by keyboard; the
+                          chips below are buttons too, which is why this is not one
+                          big button wrapping them. */}
+                      <button
+                        type="button"
+                        disabled={!hasItems}
+                        onClick={e => { e.stopPropagation(); openDay(dateStr); }}
+                        aria-label={hasItems ? `Open ${longDate(dateStr)} — ${dayItems.length} items` : longDate(dateStr)}
+                        // Near-black rather than the grey this used to be: the date
+                        // is the one label every cell has, and it has to be readable
+                        // at a glance on a dense grid.
+                        className={`text-[11px] font-bold rounded disabled:cursor-default ${
+                          isToday ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {dayNum}
+                      </button>
+                      {hasItems && (
+                        <span
+                          title={overdueCount ? `${overdueCount} overdue` : undefined}
+                          className={`text-[9px] font-bold px-1 rounded-full shrink-0 ${
+                            overdueCount
+                              ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-100'
+                          }`}
+                        >
+                          {dayItems.length}
+                        </span>
+                      )}
+                    </div>
                     <div className="flex flex-col gap-0.5 flex-1 min-h-0 overflow-y-auto cal-day-scroll">
                       {dayItems.map(it => {
                         const m = statusMeta(it.status);
                         return (
                           <button
                             key={it.id}
-                            onClick={() => setSelectedAgendaIdForReview(it.id)}
+                            // Stops the click reaching the day cell: opening one
+                            // item and opening the whole day are different asks.
+                            onClick={e => { e.stopPropagation(); openItem(it.id); }}
                             title={`${it.title} — ${m.label}`}
                             className={`text-left text-[10px] leading-tight px-1 py-0.5 rounded shrink-0 truncate font-semibold hover:opacity-80 transition-opacity ${m.cls}`}
                           >
@@ -1975,16 +2141,97 @@ export const AgendaView: React.FC = () => {
                     </div>
                   </div>
                 );
+
+                // Hovering a day with work on it summarises the whole day; an empty
+                // day has nothing to say, so it gets no popover at all.
+                return hasItems ? (
+                  <Popover
+                    key={dayNum}
+                    content={dayOverview(dateStr, dayItems)}
+                    trigger="hover"
+                    mouseEnterDelay={0.2}
+                    placement="top"
+                  >
+                    {cell}
+                  </Popover>
+                ) : cell;
               })}
             </div>
             {/* Legend */}
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-3 text-[11px] font-medium text-slate-700 dark:text-slate-200 shrink-0">
               {['Draft', 'Under Review', 'Approved', 'Rejected', 'Published'].map(s => {
                 const m = statusMeta(s);
                 return <span key={s} className="inline-flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${m.dot}`} />{m.label}</span>;
               })}
+              <span className="ml-auto font-normal text-slate-600 dark:text-slate-400">Hover a day for a summary · click it to open</span>
             </div>
           </Card>
+
+          {/* The day itself, in full. A hover gives the gist; this is where the
+              whole list lives, with enough of each item to decide which to open. */}
+          <Drawer
+            open={!!calDayOpen}
+            onClose={() => setCalDayOpen(null)}
+            placement="right"
+            width={440}
+            title={calDayOpen ? longDate(calDayOpen) : ''}
+            styles={{ body: { padding: 16 } }}
+          >
+            {(() => {
+              const dayItems = calDayOpen ? byDate[calDayOpen] || [] : [];
+              if (!dayItems.length) {
+                return <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="Nothing due on this day" />;
+              }
+              return (
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                    {dayItems.length} agenda item{dayItems.length === 1 ? '' : 's'} due
+                  </div>
+                  {dayItems.map(it => {
+                    const overdue = !!calDayOpen && isOverdue(calDayOpen, it);
+                    return (
+                      <button
+                        key={it.id}
+                        onClick={() => openItem(it.id)}
+                        className={`w-full text-left rounded-xl border p-3 transition-all hover:-translate-y-px hover:shadow-sm ${
+                          overdue
+                            ? 'border-rose-200 dark:border-rose-500/30'
+                            : 'border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-sm text-slate-800 dark:text-slate-100 leading-snug break-words min-w-0">
+                            {it.title}
+                          </span>
+                          <span className="shrink-0"><StatusBadge status={it.status} /></span>
+                        </div>
+                        <div className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="inline-flex items-center gap-1 min-w-0">
+                            <TeamOutlined className="shrink-0" /><span className="truncate">{it.departmentName}</span>
+                          </span>
+                          {it.createdBy && (
+                            <span className="inline-flex items-center gap-1 min-w-0">
+                              <UserOutlined className="shrink-0" /><span className="truncate">{it.createdBy}</span>
+                            </span>
+                          )}
+                          {it.currentStage && (
+                            <span className="inline-flex items-center gap-1 min-w-0">
+                              <BranchesOutlined className="shrink-0" /><span className="truncate">{it.currentStage}</span>
+                            </span>
+                          )}
+                          {overdue && <span className="font-semibold text-rose-600 dark:text-rose-400">Overdue</span>}
+                        </div>
+                        <div className="mt-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                          Open agenda →
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </Drawer>
+          </>
         );
       })()}
     </div>
