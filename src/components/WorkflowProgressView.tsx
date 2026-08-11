@@ -12,6 +12,7 @@ import {
   ClockCircleOutlined,
   SendOutlined,
   PlusCircleOutlined,
+  FileTextOutlined,
   MessageOutlined,
   ExclamationCircleOutlined,
   CheckCircleOutlined,
@@ -202,7 +203,7 @@ const DepartmentNode: React.FC<NodeProps & { data: any }> = ({ data }) => {
             <StatusPill icon={<CloseCircleOutlined />} count={counts.rejected} tone="bg-rose-50 text-rose-600" title="Rejected" />
             <StatusPill icon={<ClockCircleOutlined />} count={counts.underReview} tone="bg-amber-50 text-amber-700" title="Under Review" />
             <StatusPill icon={<FlagOutlined />} count={counts.published} tone="bg-blue-50 text-blue-600" title="Published" />
-            <StatusPill icon={<PlusCircleOutlined />} count={counts.draft} tone="bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400" title="Draft" />
+            <StatusPill icon={<FileTextOutlined />} count={counts.draft} tone="bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400" title="Draft" />
           </div>
         </>
       )}
@@ -1150,7 +1151,11 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
             { key: 'Approved', bg: 'bg-emerald-50 dark:bg-emerald-500/10', text: 'text-emerald-700 dark:text-emerald-300', icon: <CheckCircleOutlined /> },
             { key: 'Rejected', bg: 'bg-rose-50 dark:bg-rose-500/10', text: 'text-rose-700 dark:text-rose-300', icon: <CloseCircleOutlined /> },
             { key: 'Published', bg: 'bg-indigo-50 dark:bg-indigo-500/10', text: 'text-indigo-700 dark:text-indigo-300', icon: <FlagOutlined /> },
-            { key: 'Draft', bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-600 dark:text-slate-300', icon: <PlusCircleOutlined /> },
+            // A document, not a "+". These chips are counters you can open, and a
+            // plus on one reads as "create an agenda" — an offer this control does
+            // not make. Draft here means written but not yet submitted into the
+            // track, so the icon is the thing itself, not an action.
+            { key: 'Draft', bg: 'bg-slate-100 dark:bg-slate-800', text: 'text-slate-600 dark:text-slate-300', icon: <FileTextOutlined /> },
           ].map(s => {
             const count = statusSummary[s.key] ?? 0;
             const hint = s.key === 'Draft'
@@ -1774,7 +1779,7 @@ export const WorkflowProgressView: React.FC<Props> = ({ workflowId, onBack }) =>
                 <Chip icon={<CloseCircleOutlined />} tone="bg-rose-50 text-rose-600">{c.rejected} Rejected</Chip>
                 <Chip icon={<ClockCircleOutlined />} tone="bg-amber-50 text-amber-700">{c.underReview} Under review</Chip>
                 <Chip icon={<FlagOutlined />} tone="bg-blue-50 text-blue-600">{c.published} Published</Chip>
-                <Chip icon={<PlusCircleOutlined />} tone="bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">{c.draft} Draft</Chip>
+                <Chip icon={<FileTextOutlined />} tone="bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">{c.draft} Draft</Chip>
               </div>
               {deptDetail.isActive && total > 0 && (
                 <div>
